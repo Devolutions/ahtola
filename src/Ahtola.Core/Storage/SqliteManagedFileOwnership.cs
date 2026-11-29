@@ -278,26 +278,7 @@ internal sealed class SqliteManagedFileOwnership
             EnsureLockHandle(writable: true, timeout, stopwatch, SqlitePagerLockOperation.Writer);
             if (lease.State != SqliteMainFileLockState.Pending)
             {
-                try
-                {
-                    AcquireRange(
-                        PendingByte,
-                        length: 1,
-                        SqliteWalByteRangeLockMode.Exclusive,
-                        timeout,
-                        stopwatch,
-                        SqlitePagerLockOperation.Writer);
-                }
-                catch
-                {
-                    if (claimedRecoveryWriter)
-                    {
-                        _writer = null;
-                        Monitor.PulseAll(_gate);
-                    }
-                    throw;
-                }
-
+                AcquirePendingForWriter(claimedRecoveryWriter, timeout, stopwatch);
                 lease.State = SqliteMainFileLockState.Pending;
             }
 
@@ -313,6 +294,33 @@ internal sealed class SqliteManagedFileOwnership
 
             UpgradeSharedRangeToExclusive(timeout, stopwatch);
             lease.State = SqliteMainFileLockState.Exclusive;
+        }
+    }
+
+    // Called with _gate held. The rethrowing catch lives here rather than inside AcquireExclusive's
+    // lock: NetWasm 0.15 (NW1011) fails to lower a rethrowing handler nested in the lock's
+    // try/finally once Roslyn optimizes the method.
+    // Upstream: https://github.com/zion-sati/NetWasm/issues/275
+    private void AcquirePendingForWriter(bool claimedRecoveryWriter, TimeSpan timeout, Stopwatch? stopwatch)
+    {
+        try
+        {
+            AcquireRange(
+                PendingByte,
+                length: 1,
+                SqliteWalByteRangeLockMode.Exclusive,
+                timeout,
+                stopwatch,
+                SqlitePagerLockOperation.Writer);
+        }
+        catch
+        {
+            if (claimedRecoveryWriter)
+            {
+                _writer = null;
+                Monitor.PulseAll(_gate);
+            }
+            throw;
         }
     }
 
@@ -859,14 +867,15 @@ internal sealed class SqliteManagedFileOwnership
     {
         if (OperatingSystem.IsWindows()
             || (OperatingSystem.IsLinux() && Environment.Is64BitProcess)
-            || OperatingSystem.IsMacOS())
+            || OperatingSystem.IsMacOS()
+            || ProcessLocalByteRangeLocks.IsActive)
         {
             return;
         }
 
         throw new PlatformNotSupportedException(
             "Managed physical databases require SQLite main-file byte-range locks, "
-            + "which are supported here only on Windows, 64-bit Linux, and macOS.");
+            + "which are supported here only on Windows, 64-bit Linux, macOS, and WASI (process-local).");
     }
 
     private static TimeSpan RemainingTimeout(TimeSpan timeout, Stopwatch? stopwatch)

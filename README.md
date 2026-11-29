@@ -19,6 +19,7 @@ or run.
 - [Install](#install) ([full guide](docs/dotnet-packages.md))
 - [Quick start](#quick-start)
 - [Browser WebAssembly](#browser-webassembly) ([deployment guide](docs/browser-wasm.md))
+- [NetWasm (WASI WebAssembly)](#netwasm-wasi-webassembly) ([guide](docs/netwasm.md))
 - [PowerShell module](#powershell-module) ([full guide](docs/powershell-module.md))
 - [What this is good for](#what-this-is-good-for)
 - [Important limits](#important-limits)
@@ -192,6 +193,18 @@ and `Tls` through either ADO.NET facade, plus Turso's advanced embedded-replica
 keywords (`Sync Client Name`, `Sync Long Poll Timeout`, `Bootstrap If Empty`,
 partial-bootstrap, remote-encryption and threshold keys) and Ahtola's
 `Automatic Sync Mode` — see [docs/dotnet-packages.md](docs/dotnet-packages.md#connection-string-reference). Default local provider is managed-only.
+
+## NetWasm (WASI WebAssembly)
+
+[NetWasm](https://www.netwasm.com/) compiles .NET ahead of time into WASI 0.3
+WebAssembly components. Ahtola needs no extra package there: a
+`net10.0-netwasm` app references `Devolutions.Ahtola.Data.Sqlite` and gets the
+same engine, including multi-statement commands, file-backed and WAL
+databases, and page encryption in host-granted directories. WASI has no file
+locks, so a database file must be used by one NetWasm instance at a time.
+Connections within that instance coordinate through a process-local lock
+table. See [docs/netwasm.md](docs/netwasm.md) for the supported profile,
+limits, and the opt-in `./build.ps1 validate-netwasm` gate.
 
 ### Standard SQLite files
 
@@ -367,6 +380,8 @@ Treat Ahtola as SQLite-*compatible*, not a full SQLite replacement:
   Linux, and macOS. Browser WebAssembly uses the separate OPFS package and its
   asynchronous data source (with an opt-in synchronous read-mirror profile, see
   [docs/browser-wasm.md](docs/browser-wasm.md)); in-memory works everywhere.
+  WASI (NetWasm) supports physical files with process-local locks, so only one
+  instance may use a file at a time (see [docs/netwasm.md](docs/netwasm.md)).
   Other platforms (e.g.
   32-bit Linux) throw `PlatformNotSupportedException` on physical open. macOS uses POSIX
   `fcntl(F_SETLK)` (process-associated locks, not Linux OFD); multi-engine
@@ -519,6 +534,7 @@ Requires the .NET SDK and PowerShell 7+:
 ./build.ps1 validate-runtime  # packed consumer trim + NativeAOT publish
 ./build.ps1 validate-browser-trim  # browser trim analysis (ADO-only must be warning-free)
 ./build.ps1 validate-trim          # browser + desktop trimmed/NativeAOT trim analysis
+./build.ps1 validate-netwasm       # NetWasm (WASI) consumer probe, opt-in
 ./build.ps1 benchmark -BenchmarkProfile write-short
 ```
 

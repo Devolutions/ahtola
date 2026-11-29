@@ -3,10 +3,11 @@ using System.Data.Common;
 
 namespace Ahtola;
 
-public sealed class AhtolaBatch : DbBatch
+public sealed class AhtolaBatch : DbBatch, IAhtolaBatchExecution
 {
     private readonly AhtolaBatchCommandCollection _batchCommands = new();
     private readonly object _executionSync = new();
+    private readonly LocalStatementBatch _local = new();
     private AhtolaConnection? _connection;
     private AhtolaTransaction? _transaction;
     private BatchExecutionControl? _activeExecution;
@@ -79,6 +80,7 @@ public sealed class AhtolaBatch : DbBatch
             execution = _activeExecution;
 
         execution?.Cancel();
+        _local.Cancel();
     }
 
     public override int ExecuteNonQuery()
@@ -86,8 +88,7 @@ public sealed class AhtolaBatch : DbBatch
         if (_connection?.IsRemote != true)
         {
             var connection = ValidateBatch();
-            var (commands, execution) = CreateLocalExecution(connection, CancellationToken.None);
-            return SequentialBatchExecutor.ExecuteNonQuery(commands, execution);
+            return _local.ExecuteNonQuery(connection, CreateLocalStatements(), Timeout);
         }
 
         var results = ExecuteBatch(wantRows: false, CancellationToken.None).GetAwaiter().GetResult();
@@ -100,9 +101,8 @@ public sealed class AhtolaBatch : DbBatch
         if (_connection?.IsRemote != true)
         {
             var connection = ValidateBatch();
-            var (commands, execution) = CreateLocalExecution(connection, cancellationToken);
-            return await SequentialBatchExecutor
-                .ExecuteNonQueryAsync(commands, execution)
+            return await _local
+                .ExecuteNonQueryAsync(connection, CreateLocalStatements(), Timeout, cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -155,8 +155,7 @@ public sealed class AhtolaBatch : DbBatch
         if (_connection?.IsRemote != true)
         {
             var connection = ValidateBatch();
-            var (commands, execution) = CreateLocalExecution(connection, CancellationToken.None);
-            return SequentialBatchExecutor.ExecuteReader(commands, execution, behavior);
+            return _local.ExecuteReader(connection, CreateLocalStatements(), Timeout, behavior);
         }
 
         var results = ExecuteBatch(wantRows: true, CancellationToken.None).GetAwaiter().GetResult();
@@ -172,9 +171,8 @@ public sealed class AhtolaBatch : DbBatch
         if (_connection?.IsRemote != true)
         {
             var connection = ValidateBatch();
-            var (commands, execution) = CreateLocalExecution(connection, cancellationToken);
-            return await SequentialBatchExecutor
-                .ExecuteReaderAsync(commands, execution, behavior)
+            return await _local
+                .ExecuteReaderAsync(connection, CreateLocalStatements(), Timeout, behavior, cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -196,6 +194,7 @@ public sealed class AhtolaBatch : DbBatch
         }
 
         execution?.Cancel();
+        _local.Dispose();
         base.Dispose();
     }
 
@@ -250,51 +249,13 @@ public sealed class AhtolaBatch : DbBatch
         return connection;
     }
 
-    private (
-        IReadOnlyList<SequentialBatchCommand> Commands,
-        BatchExecutionControl Execution) CreateLocalExecution(
-        AhtolaConnection connection,
-        CancellationToken cancellationToken)
+    private List<LocalBatchStatement> CreateLocalStatements()
     {
-        var execution = BeginExecution(cancellationToken);
-        try
-        {
-            return (CreateLocalCommands(connection), execution);
-        }
-        catch
-        {
-            execution.Dispose();
-            throw;
-        }
-    }
+        var statements = new List<LocalBatchStatement>(_batchCommands.Count);
+        foreach (var batchCommand in _batchCommands.AsReadOnly())
+            statements.Add(new LocalBatchStatement(batchCommand.CommandText, batchCommand.Parameters, batchCommand.SetRecordsAffected));
 
-    private IReadOnlyList<SequentialBatchCommand> CreateLocalCommands(AhtolaConnection connection)
-    {
-        var commands = new List<SequentialBatchCommand>(_batchCommands.Count);
-        try
-        {
-            foreach (var batchCommand in _batchCommands.AsReadOnly())
-            {
-                var command = new AhtolaCommand(connection)
-                {
-                    CommandText = batchCommand.CommandText,
-                    CommandTimeout = Timeout,
-                };
-                CopyParameters(batchCommand.Parameters, command.Parameters);
-                commands.Add(new SequentialBatchCommand(
-                    command,
-                    batchCommand.SetRecordsAffected,
-                    () => connection.Transaction));
-            }
-
-            return commands;
-        }
-        catch
-        {
-            foreach (var command in commands)
-                command.Dispose();
-            throw;
-        }
+        return statements;
     }
 
     private BatchExecutionControl BeginExecution(CancellationToken cancellationToken)
@@ -319,35 +280,6 @@ public sealed class AhtolaBatch : DbBatch
                 _activeExecution = null;
         }
     }
-
-    private static void CopyParameters(
-        AhtolaParameterCollection source,
-        AhtolaParameterCollection destination)
-    {
-        foreach (AhtolaParameter parameter in source)
-        {
-            destination.Add(new AhtolaParameter
-            {
-                ParameterName = parameter.ParameterName,
-                DbType = parameter.DbType,
-                Direction = parameter.Direction,
-                IsNullable = parameter.IsNullable,
-                SourceColumn = parameter.SourceColumn,
-                SourceColumnNullMapping = parameter.SourceColumnNullMapping,
-                Size = parameter.Size,
-                Value = SnapshotValue(parameter.Value),
-            });
-        }
-    }
-
-    private static object? SnapshotValue(object? value)
-        => value switch
-        {
-            byte[] bytes => bytes.ToArray(),
-            Memory<byte> memory => memory.ToArray(),
-            ReadOnlyMemory<byte> memory => memory.ToArray(),
-            _ => value,
-        };
 
     private int SetRecordsAffected(IReadOnlyList<RemoteStatementResult> results)
     {

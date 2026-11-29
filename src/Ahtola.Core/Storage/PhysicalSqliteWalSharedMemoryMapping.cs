@@ -37,6 +37,9 @@ public sealed partial class PhysicalFileSystem
         bool preventsCarrierReplacement)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
+        // WASI has no file mapping; the index lives in process-wide heap memory instead.
+        if (ProcessLocalByteRangeLocks.IsActive)
+            return ProcessLocalSqliteWalSharedMemory.Open(path, mode, readOnly);
         PhysicalSqliteWalSharedMemoryMapping.ThrowIfPlatformUnsupported();
 
         if (readOnly && mode == FileOpenMode.CreateNew)

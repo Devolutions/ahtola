@@ -167,9 +167,10 @@ public sealed partial class PhysicalFileSystem :
             return;
         }
 
-        if (OperatingSystem.IsMacOS())
+        if (OperatingSystem.IsMacOS() || ProcessLocalByteRangeLocks.IsActive)
         {
-            // FileStream.Lock is not implemented on Darwin; use the WAL lock primitive.
+            // FileStream.Lock is not implemented on Darwin or WASI; use the WAL lock primitive
+            // (process-local on WASI).
             var locks = new SqliteWalByteRangeLock(destination);
             using (locks.AcquireExclusive(0, 1, TimeSpan.FromSeconds(30)))
             {
@@ -181,7 +182,7 @@ public sealed partial class PhysicalFileSystem :
         }
 
         throw new PlatformNotSupportedException(
-            "Atomic replacement of an existing empty destination is supported only on Windows, Linux, and macOS.");
+            "Atomic replacement of an existing empty destination is supported only on Windows, Linux, macOS, and WASI.");
     }
 
     [LibraryImport(

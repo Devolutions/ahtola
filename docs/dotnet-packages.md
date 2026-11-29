@@ -84,6 +84,10 @@ Devolutions.Ahtola.Core` yourself. Add it directly only if you're writing an
   needs synchronous reads: after one asynchronous open, provably read-only
   statements are served from the managed in-memory mirror without touching OPFS.
   See the [browser deployment guide](browser-wasm.md).
+- **NetWasm (WASI WebAssembly components)** → reference
+  `Devolutions.Ahtola.Data.Sqlite` from a `net10.0-netwasm` project. No extra
+  package is needed. Each database file is limited to one instance at a time.
+  See the [NetWasm guide](netwasm.md).
 
 ## The SQLite-compatible facade
 

@@ -15,6 +15,7 @@
     ./build.ps1 validate-browser-package
     ./build.ps1 validate-browser-trim
     ./build.ps1 validate-trim
+    ./build.ps1 validate-netwasm
 #>
 [CmdletBinding()]
 param(
@@ -33,6 +34,7 @@ param(
                 'validate-browser-package',
                 'validate-browser-trim',
                 'validate-trim',
+                'validate-netwasm',
                 'validate-runtime',
                 'cloud-smoke',
                 'validate-project-closure',
@@ -98,6 +100,7 @@ $PowerShellTestRunner = Join-Path $RepoRoot 'scripts/Invoke-PowerShellModuleTest
 $ConsumerProject = './samples/ManagedPackageConsumer/ManagedPackageConsumer.csproj'
 $BrowserConsumerRunner = Join-Path $RepoRoot 'scripts/Invoke-BrowserPackageConsumer.ps1'
 $BrowserTrimAnalysisRunner = Join-Path $RepoRoot 'scripts/Invoke-TrimAnalysisGate.ps1'
+$NetWasmConsumerRunner = Join-Path $RepoRoot 'scripts/Invoke-NetWasmConsumer.ps1'
 $ConsumerNugetConfig = './samples/ManagedPackageConsumer/obj/managed-package-consumer.nuget.config'
 $ClosureValidator = Join-Path $RepoRoot 'scripts/Validate-ManagedPackageClosure.ps1'
 $TestRunner = Join-Path $RepoRoot 'scripts/Invoke-ManagedTestSuite.ps1'
@@ -540,6 +543,21 @@ function Invoke-ValidateBrowserTrim {
     )
 }
 
+function Invoke-ValidateNetWasm {
+    # Opt-in: the NetWasm SDK restores ~90 MB of host tools and compiles the engine to a WASI
+    # component, which takes minutes. See docs/netwasm.md.
+    $localVersion = if ([string]::IsNullOrWhiteSpace($PackageVersion)) {
+        '0.0.0-managed-local'
+    } else {
+        $PackageVersion
+    }
+    Invoke-Pack -Version $localVersion -Output $PackageOutput
+    Invoke-PwshScript -Path $NetWasmConsumerRunner -Arguments @(
+        '-PackageDirectory', (Get-AbsolutePath $PackageOutput),
+        '-PackageVersion', $localVersion
+    )
+}
+
 function Invoke-ValidateRuntime {
     Invoke-ValidatePackage
 
@@ -686,6 +704,7 @@ switch ($Task) {
         'validate-browser-package' { Invoke-ValidateBrowserPackage }
         'validate-browser-trim' { Invoke-ValidateBrowserTrim -TrimProfile 'Browser' }
         'validate-trim' { Invoke-ValidateBrowserTrim -TrimProfile 'All' }
+        'validate-netwasm' { Invoke-ValidateNetWasm }
         'validate-runtime' { Invoke-ValidateRuntime }
         'cloud-smoke' { Invoke-CloudSmoke }
         'assert-package-version' {

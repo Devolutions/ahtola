@@ -285,9 +285,12 @@ jobs:
         with:
           node-version: 22
 
+      # global.json rolls forward to the newest SDK on the runner. Under a newer major SDK,
+      # wasm-tools only covers that SDK's own target framework, so the net10.0 browser consumer
+      # also needs the cross-targeting wasm-tools-net10 workload.
       - name: Install WebAssembly build tools
         shell: pwsh
-        run: dotnet workload install wasm-tools --skip-manifest-update
+        run: dotnet workload install wasm-tools wasm-tools-net10 --skip-manifest-update
 
       - name: Install PlatyPS
         shell: pwsh
