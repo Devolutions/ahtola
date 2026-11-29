@@ -300,6 +300,7 @@ internal sealed class SqliteManagedFileOwnership
     // Called with _gate held. The rethrowing catch lives here rather than inside AcquireExclusive's
     // lock: NetWasm 0.15 (NW1011) fails to lower a rethrowing handler nested in the lock's
     // try/finally once Roslyn optimizes the method.
+    // Upstream: https://github.com/zion-sati/NetWasm/issues/275
     private void AcquirePendingForWriter(bool claimedRecoveryWriter, TimeSpan timeout, Stopwatch? stopwatch)
     {
         try

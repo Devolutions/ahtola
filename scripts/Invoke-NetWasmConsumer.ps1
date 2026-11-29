@@ -27,7 +27,8 @@ param(
     [ValidateSet('Debug', 'Release')]
     [string]$Configuration = 'Debug',
     [switch]$UseProjectReferences,
-    # V8 needs more than its default heap to instantiate the multi-megabyte engine module.
+    # Headroom for V8 when instantiating the ~85 MB Debug engine module. The current build also runs
+    # within Node's default heap, but earlier, larger builds ran out of memory there.
     [int]$NodeHeapMegabytes = 16384
 )
 
@@ -130,6 +131,7 @@ $descriptor = Get-Content -LiteralPath $descriptorPath -Raw | ConvertFrom-Json
 # every file under the working or temporary directory is refused (EACCES). Until the host is fixed
 # upstream, run a copy of the launcher with that one comparison separator-normalized. The copy is
 # only made when the exact faulty expression is present, so a fixed host runs unmodified.
+# Upstream: https://github.com/zion-sati/NetWasm/issues/274
 if ($IsWindows) {
     $launcher = Get-Content -LiteralPath $descriptor.launcherPath -Raw
     $faulty = 'return real === realRoot || real.startsWith(realRoot.endsWith("/") ? realRoot : `${realRoot}/`);'

@@ -114,7 +114,8 @@ file under a granted directory is refused and opens fail with `UnauthorizedAcces
 is not specific to Ahtola: a bare `File.WriteAllText` fails the same way. Wasmtime and Linux/macOS
 hosts are unaffected. `scripts/Invoke-NetWasmConsumer.ps1` runs a path-normalized copy of the
 launcher on Windows until the host is fixed. The workaround switches itself off once the faulty
-expression is gone.
+expression is gone. Tracked upstream as
+[zion-sati/NetWasm#274](https://github.com/zion-sati/NetWasm/issues/274).
 
 ## Validation gate
 
@@ -147,3 +148,7 @@ changes behavior:
   moved their `try`/`catch` blocks into small helpers. NetWasm 0.15 fails with `NW1011`
   ("reachable original blocks were not emitted") on a `catch` that returns or rethrows from
   inside an enclosing `foreach` or `lock`. If a new `NW1011` appears, apply the same extraction.
+  Tracked upstream as [zion-sati/NetWasm#275](https://github.com/zion-sati/NetWasm/issues/275),
+  which fails at `None`, `O0`, and `O1`. The related
+  [zion-sati/NetWasm#271](https://github.com/zion-sati/NetWasm/issues/271) fails at `Oz` and is
+  fixed for NetWasm 0.16.0.

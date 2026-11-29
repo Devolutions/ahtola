@@ -905,6 +905,7 @@ public sealed partial class EmbeddedDatabase
     // The try/catch blocks of TryEstimateStat4EqualityRows live in these helpers rather than inline:
     // a `return` from a catch nested inside the stat4 row loop is a shape some ahead-of-time
     // WebAssembly compilers (NetWasm 0.15, NW1011) fail to lower.
+    // Upstream: https://github.com/zion-sati/NetWasm/issues/275
     private static bool TryValidateSqliteStat4Table(EmbeddedTable statistics)
     {
         try
