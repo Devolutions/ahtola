@@ -1,0 +1,39 @@
+<Project Sdk="NetWasm.Sdk/0.15.2">
+  <!--
+    NetWasm consumer probe.
+
+    NetWasm (https://www.netwasm.com/) compiles a .NET program ahead of time into a WASI 0.3
+    WebAssembly component with its own runtime: no threads, no runtime reflection, no System.Data
+    DbBatch, and file access only inside host-granted directories. Ahtola is pure managed code, so
+    it needs no companion package there; this project consumes the ordinary
+    Devolutions.Ahtola.Data.Sqlite package (net10.0 assets) and Program.cs runs the ADO.NET surface,
+    file-backed and WAL databases, cross-connection locking and page encryption inside the component.
+
+    scripts/Invoke-NetWasmConsumer.ps1 (./build.ps1 validate-netwasm) packs the local packages,
+    builds this project and requires the "PASS: netwasm-consumer" line. It is not part of
+    Ahtola.slnx: the NetWasm SDK restores a ~90 MB host-tools package on first use.
+
+    For an inner loop against the source tree instead of packed packages, pass
+    -p:AhtolaNetWasmUseProjectReferences=true.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-netwasm</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AhtolaPackageVersion Condition="'$(AhtolaPackageVersion)' == ''">0.0.0-managed-local</AhtolaPackageVersion>
+    <!-- A missing API in a reachable Ahtola path must stay visible in the build log. The only one
+         left is remote (Hrana) multi-statement command text, which still needs DbBatch. -->
+    <NetWasmMissingApiAsError>false</NetWasmMissingApiAsError>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(AhtolaNetWasmUseProjectReferences)' != 'true'">
+    <PackageReference Include="Devolutions.Ahtola.Data.Sqlite" Version="$(AhtolaPackageVersion)" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(AhtolaNetWasmUseProjectReferences)' == 'true'">
+    <ProjectReference Include="..\..\src\Ahtola.Data.Sqlite\Ahtola.Data.Sqlite.csproj" />
+    <!-- Embedded into the Data.Sqlite package; a project reference has to name it directly. -->
+    <ProjectReference Include="..\..\src\Ahtola.Data\Ahtola.Data.csproj" />
+  </ItemGroup>
+</Project>

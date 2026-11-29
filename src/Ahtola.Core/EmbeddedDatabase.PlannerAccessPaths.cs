@@ -801,14 +801,8 @@ public sealed partial class EmbeddedDatabase
             return false;
         }
 
-        try
-        {
-            ValidateSqliteStat4Table(statistics);
-        }
-        catch (EmbeddedSqlException)
-        {
+        if (!TryValidateSqliteStat4Table(statistics))
             return false;
-        }
 
         var value = table.CoerceColumnAffinity(
             table.ColumnDefinitions[index.Columns[0].ColumnIndex],
@@ -840,15 +834,8 @@ public sealed partial class EmbeddedDatabase
                 return false;
             }
 
-            SqlValue[] sample;
-            try
-            {
-                sample = SqliteRecordCodec.Decode(row[5].AsBlob().Span, GetTextEncoding());
-            }
-            catch (InvalidDataException)
-            {
+            if (!TryDecodeStat4Sample(row[5], out var sample))
                 return false;
-            }
 
             if (sample.Length < index.Columns.Count + 1
                 || sample[^1].Kind != SqlValueKind.Integer
@@ -913,6 +900,36 @@ public sealed partial class EmbeddedDatabase
 
         _plannerAccessPathMetrics.Stat4EstimateUsed(rows);
         return true;
+    }
+
+    // The try/catch blocks of TryEstimateStat4EqualityRows live in these helpers rather than inline:
+    // a `return` from a catch nested inside the stat4 row loop is a shape some ahead-of-time
+    // WebAssembly compilers (NetWasm 0.15, NW1011) fail to lower.
+    private static bool TryValidateSqliteStat4Table(EmbeddedTable statistics)
+    {
+        try
+        {
+            ValidateSqliteStat4Table(statistics);
+            return true;
+        }
+        catch (EmbeddedSqlException)
+        {
+            return false;
+        }
+    }
+
+    private bool TryDecodeStat4Sample(SqlValue record, out SqlValue[] sample)
+    {
+        try
+        {
+            sample = SqliteRecordCodec.Decode(record.AsBlob().Span, GetTextEncoding());
+            return true;
+        }
+        catch (InvalidDataException)
+        {
+            sample = [];
+            return false;
+        }
     }
 
     private static bool TryParseStat4Vector(

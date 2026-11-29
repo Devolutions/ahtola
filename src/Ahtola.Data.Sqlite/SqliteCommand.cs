@@ -18,7 +18,9 @@ public class SqliteCommand : DbCommand
     private SqliteTransaction? _transaction;
     private SqliteStatementAdapter? _statement;
     private AhtolaCommand? _ahtolaCommand;
-    private AhtolaBatch? _ahtolaBatch;
+    // Typed as the interface, not AhtolaBatch: Cancel/Dispose/reader-close must not reference
+    // DbBatch, which some AOT WebAssembly runtimes (NetWasm) do not ship.
+    private IAhtolaBatchExecution? _ahtolaBatch;
     private string _commandText = string.Empty;
     private int _commandTimeout = 30;
     private bool _hasOpenReader;
@@ -632,66 +634,127 @@ public class SqliteCommand : DbCommand
     }
 
     private SqliteDataReader ExecuteAhtolaBatch(CommandBehavior behavior, CancellationToken cancellationToken)
+    {
+        if (Connection!.AhtolaConnection!.IsRemote)
+            return ExecuteAhtolaRemoteBatch(behavior);
+
+        var connection = Connection.AhtolaConnection!;
+        var batch = new LocalStatementBatch();
+        try
         {
-            var batch = CreateAhtolaBatch();
-            try
-            {
-                _ahtolaBatch?.Dispose();
-                _ahtolaBatch = batch;
-                _hasOpenReader = true;
-                var reader = batch.ExecuteReader(behavior);
-                return new SqliteDataReader(this, reader, behavior, CloseAhtolaReader, skipToFirstColumnResult: true);
-            }
-            catch (Exception ex) when (ex is AhtolaException or EmbeddedSqlException or ISqliteStorageBusyException or HttpRequestException)
-            {
-                if (ReferenceEquals(_ahtolaBatch, batch))
-                    _ahtolaBatch = null;
-                _hasOpenReader = false;
-                batch.Dispose();
-                Connection?.ObserveRemoteInvalidation();
-                throw MapAhtolaException(ex, CommandText);
-            }
-            catch
-            {
-                if (ReferenceEquals(_ahtolaBatch, batch))
-                    _ahtolaBatch = null;
-                _hasOpenReader = false;
-                batch.Dispose();
-                throw;
-            }
+            var statements = CreateLocalBatchStatements();
+            batch.ValidateLocal(connection, statements);
+            _ahtolaBatch?.Dispose();
+            _ahtolaBatch = batch;
+            _hasOpenReader = true;
+            var reader = batch.ExecuteReader(connection, statements, CommandTimeout, behavior);
+            return new SqliteDataReader(this, reader, behavior, CloseAhtolaReader, skipToFirstColumnResult: true);
         }
+        catch (Exception ex) when (ex is AhtolaException or EmbeddedSqlException or ISqliteStorageBusyException or HttpRequestException)
+        {
+            AbandonBatch(batch, observeRemoteInvalidation: true);
+            throw MapAhtolaException(ex, CommandText);
+        }
+        catch
+        {
+            AbandonBatch(batch, observeRemoteInvalidation: false);
+            throw;
+        }
+    }
 
     private async Task<DbDataReader> ExecuteAhtolaBatchAsync(
-            CommandBehavior behavior,
-            CancellationToken cancellationToken)
+        CommandBehavior behavior,
+        CancellationToken cancellationToken)
+    {
+        if (Connection!.AhtolaConnection!.IsRemote)
+            return await ExecuteAhtolaRemoteBatchAsync(behavior, cancellationToken).ConfigureAwait(false);
+
+        var connection = Connection.AhtolaConnection!;
+        var batch = new LocalStatementBatch();
+        try
         {
-            var batch = CreateAhtolaBatch();
-            try
-            {
-                _ahtolaBatch?.Dispose();
-                _ahtolaBatch = batch;
-                _hasOpenReader = true;
-                var reader = await batch.ExecuteReaderAsync(behavior, cancellationToken).ConfigureAwait(false);
-                return new SqliteDataReader(this, reader, behavior, CloseAhtolaReader, skipToFirstColumnResult: true);
-            }
-            catch (Exception ex) when (ex is AhtolaException or EmbeddedSqlException or ISqliteStorageBusyException or HttpRequestException)
-            {
-                if (ReferenceEquals(_ahtolaBatch, batch))
-                    _ahtolaBatch = null;
-                _hasOpenReader = false;
-                batch.Dispose();
-                Connection?.ObserveRemoteInvalidation();
-                throw MapAhtolaException(ex, CommandText);
-            }
-            catch
-            {
-                if (ReferenceEquals(_ahtolaBatch, batch))
-                    _ahtolaBatch = null;
-                _hasOpenReader = false;
-                batch.Dispose();
-                throw;
-            }
+            var statements = CreateLocalBatchStatements();
+            batch.ValidateLocal(connection, statements);
+            _ahtolaBatch?.Dispose();
+            _ahtolaBatch = batch;
+            _hasOpenReader = true;
+            var reader = await batch
+                .ExecuteReaderAsync(connection, statements, CommandTimeout, behavior, cancellationToken)
+                .ConfigureAwait(false);
+            return new SqliteDataReader(this, reader, behavior, CloseAhtolaReader, skipToFirstColumnResult: true);
         }
+        catch (Exception ex) when (ex is AhtolaException or EmbeddedSqlException or ISqliteStorageBusyException or HttpRequestException)
+        {
+            AbandonBatch(batch, observeRemoteInvalidation: true);
+            throw MapAhtolaException(ex, CommandText);
+        }
+        catch
+        {
+            AbandonBatch(batch, observeRemoteInvalidation: false);
+            throw;
+        }
+    }
+
+    // Remote (Hrana) multi-statement text goes through the public AhtolaBatch so each statement can
+    // carry its StepSucceeded condition. Kept in its own methods so local execution never touches
+    // a DbBatch-derived type.
+    private SqliteDataReader ExecuteAhtolaRemoteBatch(CommandBehavior behavior)
+    {
+        var batch = CreateAhtolaBatch();
+        try
+        {
+            _ahtolaBatch?.Dispose();
+            _ahtolaBatch = batch;
+            _hasOpenReader = true;
+            var reader = batch.ExecuteReader(behavior);
+            return new SqliteDataReader(this, reader, behavior, CloseAhtolaReader, skipToFirstColumnResult: true);
+        }
+        catch (Exception ex) when (ex is AhtolaException or EmbeddedSqlException or ISqliteStorageBusyException or HttpRequestException)
+        {
+            AbandonBatch(batch, observeRemoteInvalidation: true);
+            throw MapAhtolaException(ex, CommandText);
+        }
+        catch
+        {
+            AbandonBatch(batch, observeRemoteInvalidation: false);
+            throw;
+        }
+    }
+
+    private async Task<DbDataReader> ExecuteAhtolaRemoteBatchAsync(
+        CommandBehavior behavior,
+        CancellationToken cancellationToken)
+    {
+        var batch = CreateAhtolaBatch();
+        try
+        {
+            _ahtolaBatch?.Dispose();
+            _ahtolaBatch = batch;
+            _hasOpenReader = true;
+            var reader = await batch.ExecuteReaderAsync(behavior, cancellationToken).ConfigureAwait(false);
+            return new SqliteDataReader(this, reader, behavior, CloseAhtolaReader, skipToFirstColumnResult: true);
+        }
+        catch (Exception ex) when (ex is AhtolaException or EmbeddedSqlException or ISqliteStorageBusyException or HttpRequestException)
+        {
+            AbandonBatch(batch, observeRemoteInvalidation: true);
+            throw MapAhtolaException(ex, CommandText);
+        }
+        catch
+        {
+            AbandonBatch(batch, observeRemoteInvalidation: false);
+            throw;
+        }
+    }
+
+    private void AbandonBatch(IAhtolaBatchExecution batch, bool observeRemoteInvalidation)
+    {
+        if (ReferenceEquals(_ahtolaBatch, batch))
+            _ahtolaBatch = null;
+        _hasOpenReader = false;
+        batch.Dispose();
+        if (observeRemoteInvalidation)
+            Connection?.ObserveRemoteInvalidation();
+    }
 
     private AhtolaBatch CreateAhtolaBatch()
     {
@@ -699,6 +762,30 @@ public class SqliteCommand : DbCommand
         {
             Timeout = CommandTimeout,
         };
+        var statements = BindSplitStatements();
+        for (var i = 0; i < statements.Count; i++)
+        {
+            var command = new AhtolaBatchCommand(statements[i].CommandText);
+            foreach (AhtolaParameter parameter in statements[i].Parameters)
+                command.Parameters.Add(parameter);
+            if (i > 0 && Connection!.Mode == AhtolaConnectionMode.RemoteHrana)
+                command.RemoteCondition = AhtolaRemoteBatchCondition.StepSucceeded(i - 1);
+            batch.BatchCommands.Add(command);
+        }
+
+        return batch;
+    }
+
+    private List<LocalBatchStatement> CreateLocalBatchStatements()
+        => BindSplitStatements();
+
+    /// <summary>
+    /// Splits <see cref="DbCommand.CommandText"/> into statements and binds each one's parameters:
+    /// named placeholders by name, and anonymous placeholders positionally from the parameters no
+    /// statement names.
+    /// </summary>
+    private List<LocalBatchStatement> BindSplitStatements()
+    {
         var statements = SplitStatements(CommandText);
         var namedParameters = statements
             .Select(SqlParameterMap.Parse)
@@ -711,20 +798,19 @@ public class SqliteCommand : DbCommand
             .ToList();
         var positionalIndex = 0;
 
-        for (var i = 0; i < statements.Count; i++)
+        var bound = new List<LocalBatchStatement>(statements.Count);
+        foreach (var statement in statements)
         {
-            var command = new AhtolaBatchCommand(statements[i]);
+            var parameters = new AhtolaParameterCollection();
             CopyStatementParameters(
-                command.Parameters,
-                SqlParameterMap.Parse(statements[i]),
+                parameters,
+                SqlParameterMap.Parse(statement),
                 positionalParameters,
                 ref positionalIndex);
-            if (i > 0 && Connection!.Mode == AhtolaConnectionMode.RemoteHrana)
-                command.RemoteCondition = AhtolaRemoteBatchCondition.StepSucceeded(i - 1);
-            batch.BatchCommands.Add(command);
+            bound.Add(new LocalBatchStatement(statement, parameters));
         }
 
-        return batch;
+        return bound;
     }
 
     private void CopyStatementParameters(

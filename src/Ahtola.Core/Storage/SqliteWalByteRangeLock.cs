@@ -399,12 +399,15 @@ public sealed partial class SqliteWalByteRangeLock
                 ownsHandle: false);
         }
 
-        return File.OpenHandle(
+        var handle = File.OpenHandle(
             LockFilePath,
             FileMode.Open,
             requireWritable ? FileAccess.ReadWrite : FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete,
             FileOptions.None);
+        if (ProcessLocalByteRangeLocks.IsActive)
+            ProcessLocalByteRangeLocks.Register(handle, LockFilePath);
+        return handle;
     }
 
     internal static bool TryLock(
@@ -414,6 +417,9 @@ public sealed partial class SqliteWalByteRangeLock
         SqliteWalByteRangeLockMode mode,
         out IOException? contention)
     {
+        if (ProcessLocalByteRangeLocks.IsActive)
+            return ProcessLocalByteRangeLocks.TryLock(handle, offset, length, mode, out contention);
+
         if (OperatingSystem.IsWindows())
         {
             var flags = LockFileFailImmediately;
@@ -499,6 +505,12 @@ public sealed partial class SqliteWalByteRangeLock
         long offset,
         long length)
     {
+        if (ProcessLocalByteRangeLocks.IsActive)
+        {
+            ProcessLocalByteRangeLocks.Unlock(handle, offset, length);
+            return;
+        }
+
         if (OperatingSystem.IsWindows())
         {
             var overlapped = CreateWindowsOverlapped(offset);
@@ -533,6 +545,9 @@ public sealed partial class SqliteWalByteRangeLock
         long offset,
         long length)
     {
+        if (ProcessLocalByteRangeLocks.IsActive)
+            return ProcessLocalByteRangeLocks.HasConflictingExclusiveLock(handle, offset, length);
+
         if (OperatingSystem.IsWindows())
         {
             if (!TryLock(
@@ -582,6 +597,10 @@ public sealed partial class SqliteWalByteRangeLock
 
     private static void EnsurePlatformSupported()
     {
+        // WASI has no advisory locks; the process-local table coordinates this process's own
+        // connections (see ProcessLocalByteRangeLocks for what it cannot exclude).
+        if (ProcessLocalByteRangeLocks.IsActive)
+            return;
         if (OperatingSystem.IsWindows())
             return;
         if (OperatingSystem.IsLinux() && Environment.Is64BitProcess && Marshal.SizeOf<LinuxFileLock>() == 32)
@@ -774,6 +793,8 @@ internal sealed class SqliteByteRangeLockHandle : IDisposable
             writable ? FileAccess.ReadWrite : FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete,
             FileOptions.None);
+        if (ProcessLocalByteRangeLocks.IsActive)
+            ProcessLocalByteRangeLocks.Register(_handle, path);
     }
 
     internal bool TryLock(
@@ -797,6 +818,8 @@ internal sealed class SqliteByteRangeLockHandle : IDisposable
     public void Dispose()
     {
         var handle = Interlocked.Exchange(ref _handle, null);
+        if (handle is not null && ProcessLocalByteRangeLocks.IsActive)
+            ProcessLocalByteRangeLocks.Release(handle);
         handle?.Dispose();
     }
 
@@ -901,6 +924,11 @@ internal readonly partial record struct SqliteWalSharedMemoryCarrierIdentity(ulo
 {
     internal static SqliteWalSharedMemoryCarrierIdentity FromPath(string path)
     {
+        // WASI exposes no device/inode identity; the process-local lock table numbers canonical
+        // paths instead (hard-link aliases are not detected there).
+        if (ProcessLocalByteRangeLocks.IsActive)
+            return ProcessLocalByteRangeLocks.GetFileIdentity(path);
+
         if (OperatingSystem.IsMacOS())
         {
             if (Native.StatMac(path, out var information) != 0)
@@ -929,6 +957,9 @@ internal readonly partial record struct SqliteWalSharedMemoryCarrierIdentity(ulo
     /// </summary>
     internal static SqliteWalSharedMemoryCarrierIdentity FromDirectoryPath(string directoryPath)
     {
+        if (ProcessLocalByteRangeLocks.IsActive)
+            return ProcessLocalByteRangeLocks.GetFileIdentity(directoryPath);
+
         if (OperatingSystem.IsWindows())
         {
             // Windows' CreateFile denies read access to a directory unless the caller passes
@@ -998,6 +1029,9 @@ internal readonly partial record struct SqliteWalSharedMemoryCarrierIdentity(ulo
 
     internal static SqliteWalSharedMemoryCarrierIdentity FromHandle(SafeFileHandle handle)
     {
+        if (ProcessLocalByteRangeLocks.IsActive)
+            return ProcessLocalByteRangeLocks.GetFileIdentity(handle);
+
         ArgumentNullException.ThrowIfNull(handle);
 
         if (OperatingSystem.IsWindows())

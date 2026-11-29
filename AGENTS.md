@@ -70,6 +70,7 @@ submodule pointing at a moving branch tip in a release.
 ./build.ps1 validate-packed-closure     # validate built .nupkg contents
 ./build.ps1 validate-browser-trim       # browser trim analysis (ADO-only must be warning-free)
 ./build.ps1 validate-trim               # + desktop trimmed/NativeAOT trim analysis
+./build.ps1 validate-netwasm            # opt-in: NetWasm (WASI) consumer probe, see docs/netwasm.md
 ./build.ps1 format-check                # dotnet format --verify-no-changes
 ```
 
@@ -252,6 +253,25 @@ analysis unsuppressed:
 
 ILC and ILLink do not see the same reachable set, so a change can be clean under
 one and not the other — gate both before claiming a fix.
+### NetWasm (WASI) compatibility
+
+`samples/NetWasmConsumer` compiles the packed provider with the NetWasm SDK
+into a WASI component and runs a probe inside it (`./build.ps1 validate-netwasm`,
+opt-in because the SDK downloads ~90 MB and compiles for minutes). NetWasm is
+a closed-world AOT runtime with its own BCL. Keep these in mind when changing
+shipped code:
+
+- NetWasm has no `System.Data.Common.DbBatch`. A method that references a
+  `DbBatch`-derived type throws `TypeLoadException` when called, so ordinary
+  command paths (`Cancel`, `Dispose`, reader close, local multi-statement text)
+  must not touch `AhtolaBatch`. They go through `IAhtolaBatchExecution` and
+  `LocalStatementBatch`. The gate fails on any new reachable `NW1016`
+  outside the documented remote-batch path.
+- On WASI, `ProcessLocalByteRangeLocks` and `ProcessLocalSqliteWalSharedMemory`
+  stand in for OS byte-range locks, file identity, and `-shm` mapping. They are
+  gated on `OperatingSystem.IsWasi()` only. Every other platform without
+  native locks must keep failing closed.
+
 ### Multi-targeting and version pins
 
 `Directory.Build.props` defines shared properties consumed by every project:
