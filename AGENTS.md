@@ -8,7 +8,7 @@ a hard constraint when changing build/package configuration.
 ## Referencing the Turso source
 
 A read-only `turso-src` git submodule pins the upstream Turso Rust core at a
-specific release tag (currently `v0.8.1`, commit `8549c1659`) so agents
+specific release tag (currently `v0.9.0-pre.9`, commit `9a5eaeed26`) so agents
 can read the original Rust sources while porting or comparing behavior,
 including the tagged browser WASM binding, without cloning ad hoc or guessing
 at API shape. Historical gap/MVCC contracts that explicitly name `v0.7.2`
@@ -16,8 +16,8 @@ retain that version as their behavioral analysis baseline, and the gap
 inventory and audits that name `v0.8.0-pre.7` (commit `277ddd050`) keep that
 tag as theirs until they are refreshed against the current pin. The vendored
 sqltest corpus (`conformance/sqlite-sqltests`) and its expected-failures
-ledger are refreshed to `v0.8.1`; see the "v0.8.1 refresh" section of
-`docs/turso-remaining-gap-plan.md`.
+ledger are refreshed to `v0.9.0-pre.9`; see the "v0.9.0-pre.9 gap audit"
+section of `docs/turso-remaining-gap-plan.md`.
 
 ```powershell
 git submodule update --init --recursive      # first checkout / fresh clone

@@ -280,7 +280,7 @@ public sealed class ManagedUpsertTargetInferenceTests
 
         Assert.Throws<EmbeddedSqlException>(
                 () => Execute(connection, "CREATE UNIQUE INDEX random_key ON t(random());"))!
-            .Message.Should().Contain("non-deterministic functions are prohibited");
+            .Message.Should().Contain("non-deterministic functions prohibited");
         Assert.Throws<EmbeddedSqlException>(
                 () => Execute(connection, "CREATE UNIQUE INDEX custom_key_index ON t(custom_key(left_value));"))!
             .Message.Should().Contain("prohibited");

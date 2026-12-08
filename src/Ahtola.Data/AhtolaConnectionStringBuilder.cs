@@ -18,6 +18,8 @@ public sealed class AhtolaConnectionStringBuilder : DbConnectionStringBuilder
         ["ForeignKeys"] = "Foreign Keys",
         ["Recursive Triggers"] = "Recursive Triggers",
         ["RecursiveTriggers"] = "Recursive Triggers",
+        ["Binary GUID"] = "Binary GUID",
+        ["BinaryGUID"] = "Binary GUID",
         ["Default Timeout"] = "Default Timeout",
         ["DefaultTimeout"] = "Default Timeout",
         ["Command Timeout"] = "Default Timeout",
@@ -133,6 +135,18 @@ public sealed class AhtolaConnectionStringBuilder : DbConnectionStringBuilder
     {
         get => GetBool("Recursive Triggers");
         set => this["Recursive Triggers"] = value;
+    }
+
+    /// <summary>
+    /// Binds <see cref="Guid"/> parameters as 16-byte BLOBs (<see cref="Guid.ToByteArray()"/>) instead
+    /// of 36-character TEXT. A parameter whose <see cref="System.Data.DbType"/> is
+    /// <see cref="System.Data.DbType.Guid"/> stays TEXT. Defaults to <see langword="false"/>, as in
+    /// Turso's <c>TursoConnectionStringBuilder.BinaryGuid</c>.
+    /// </summary>
+    public bool BinaryGuid
+    {
+        get => GetBool("Binary GUID");
+        set => this["Binary GUID"] = value;
     }
 
     public int DefaultTimeout

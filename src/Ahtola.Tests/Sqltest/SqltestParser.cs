@@ -612,8 +612,23 @@ internal static class SqltestParser
             SkipNewlines();
 
             SqltestExpectation? expectation = null;
-            while (Peek() is { Kind: TokenKind.Word, Value: "expect" })
+            var pendingSqlState = false;
+            while (Peek() is { Kind: TokenKind.Word, Value: "expect" }
+                   or { Kind: TokenKind.Directive, Value: "@sqlstate" })
             {
+                if (Peek() is { Kind: TokenKind.Directive, Value: "@sqlstate" })
+                {
+                    // `@sqlstate <code>` qualifies the next expect block. Upstream's runner only
+                    // checks it on backends whose errors carry a SQLSTATE (tursopg, postgres) and
+                    // skips the test elsewhere (testing/sqltest/src/runner/mod.rs
+                    // check_backend_support), which includes every SQLite backend.
+                    Advance();
+                    Advance();
+                    SkipNewlines();
+                    pendingSqlState = true;
+                    continue;
+                }
+
                 Advance();
                 var backendQualified = Peek() is { Kind: TokenKind.Directive };
                 if (backendQualified)
@@ -621,8 +636,16 @@ internal static class SqltestParser
 
                 var parsed = ParseExpectation();
                 if (!backendQualified)
+                {
                     expectation = parsed;
+                    if (pendingSqlState)
+                    {
+                        skips.Add(new SqltestSkip(
+                            "@sqlstate needs a backend whose errors have a SQLSTATE", null));
+                    }
+                }
 
+                pendingSqlState = false;
                 SkipNewlines();
             }
 

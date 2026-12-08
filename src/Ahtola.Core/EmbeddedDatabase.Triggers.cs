@@ -2413,7 +2413,8 @@ public sealed partial class EmbeddedDatabase
                 table,
                 original,
                 originalRowId,
-                candidate);
+                candidate,
+                candidateRowId);
             if (updateAction.Where is not null
                 && !IsTrue(Evaluate(updateAction.Where, parameters, source, doUpdateContext)))
             {
@@ -2629,7 +2630,7 @@ public sealed partial class EmbeddedDatabase
             foreach (var projection in statement.Returning)
             {
                 if (projection.Expression is QualifiedStarExpression)
-                    throw new EmbeddedSqlException("RETURNING may not use TABLE.* wildcards");
+                    throw new EmbeddedSqlException("RETURNING may not use \"TABLE.*\" wildcards");
                 if (projection.Expression is StarExpression)
                     output.AddRange(values);
                 else

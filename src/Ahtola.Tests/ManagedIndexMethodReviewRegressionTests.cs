@@ -276,10 +276,10 @@ public sealed class ManagedIndexMethodReviewRegressionTests
                  {
                      (
                          "CREATE INDEX score_expression ON docs(fts_score(title, body, 'x'));",
-                         "non-deterministic functions are prohibited in index expressions"),
+                         "non-deterministic functions prohibited in index expressions"),
                      (
                          "CREATE INDEX score_partial ON docs(id) WHERE fts_score(title, body, 'x') > 0;",
-                         "non-deterministic functions are prohibited in partial index WHERE clauses"),
+                         "non-deterministic functions prohibited in partial index WHERE clauses"),
                      (
                          "CREATE TABLE virtual_gen(id INTEGER PRIMARY KEY, a TEXT, b TEXT, "
                          + "s REAL GENERATED ALWAYS AS (fts_score(a, b, 'x')) VIRTUAL);",
@@ -291,7 +291,7 @@ public sealed class ManagedIndexMethodReviewRegressionTests
                      (
                          "CREATE TABLE chk(id INTEGER PRIMARY KEY, a TEXT, b TEXT, "
                          + "CHECK (fts_score(a, b, 'x') >= 0));",
-                         "non-deterministic functions are prohibited in CHECK constraints"),
+                         "non-deterministic functions prohibited in CHECK constraints"),
                  })
         {
             ShouldThrow(connection, sql).Message.Should().Contain(message);

@@ -173,6 +173,7 @@ public class AhtolaConnection :
         : this(connectionString)
     {
         _remoteClient = remoteClient ?? throw new ArgumentNullException(nameof(remoteClient));
+        _remoteClient.BinaryGuid = _connectionOptions.BinaryGuid;
     }
 
     internal AhtolaConnection(
@@ -995,6 +996,9 @@ public class AhtolaConnection :
 
     internal bool IsRemote => _remoteClient is not null;
 
+    /// <summary>Binds <see cref="Guid"/> parameters as BLOBs (connection string Binary GUID).</summary>
+    internal bool BinaryGuid => _connectionOptions.BinaryGuid;
+
     internal bool IsManagedReadOnly => _managedReadOnly;
 
     internal bool IsManaged => _managedReplicaHost is not null || _managedDatabase is not null;
@@ -1747,7 +1751,10 @@ public class AhtolaConnection :
                 _connectionOptions.GetWebSocketOptions(),
                 remoteEncryption,
                 RemoteWebSocketConnectorFactory?.Invoke(),
-                _authTokenProvider);
+                _authTokenProvider)
+            {
+                BinaryGuid = _connectionOptions.BinaryGuid,
+            };
             return;
         }
 
@@ -1762,6 +1769,7 @@ public class AhtolaConnection :
                 remoteEncryption,
                 disposeHttpClient: true,
                 authTokenProvider: _authTokenProvider);
+        _remoteClient.BinaryGuid = _connectionOptions.BinaryGuid;
     }
 
     private async Task OpenRemoteReplicaAsync(

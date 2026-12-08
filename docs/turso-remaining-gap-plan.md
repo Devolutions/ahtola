@@ -1,5 +1,230 @@
 # Remaining Turso gap closure plan
 
+## v0.9.0-pre.9 gap audit (2026-12-07)
+
+The `turso-src` pin moved from `v0.8.1` (`8549c1659`) to `v0.9.0-pre.9`
+(`9a5eaeed26`), the newest upstream tag. That is 3,896 non-merge commits.
+About a quarter of them are in the PostgreSQL frontend (`postgres/`,
+`core/dialect`), which is outside this port. The vendored corpus was
+refreshed from `sqlite/conformance/sqlite-sqltests`: 252 new files, 271
+changed files and 1 deleted file. The `turso/` subfolder was refreshed from
+`sqlite/conformance/turso-sqltests` and `testing/shared-sqltests`, which adds
+the DISTINCT ON, LATERAL, nesting-limit, collation_list, record and
+trigger-depth files.
+
+The audit covered four areas:
+
+- SQL surface;
+- functions and pragmas;
+- storage, MVCC and sync;
+- the .NET bindings.
+
+It also ran the refreshed corpus against the managed engine.
+
+### Harness changes
+
+- **`@sqlstate <code>`.** The sqltest format can now put this directive
+  before an `expect` block. Upstream skips such a case on every backend that
+  has no SQLSTATE, which includes all SQLite backends. `SqltestParser` does the
+  same: a `@sqlstate` on the default expectation adds an unconditional skip.
+- **Hang found by the refresh.** The new
+  `from-subquery-affinity.sqltest::deeply-nested-subquery-with-repeated-column-references`
+  case made the whole corpus run hang. The first regeneration ran for 50
+  minutes and used 18 GB before it was stopped. The causes are fixed (see
+  "Closed").
+
+### Closed
+
+- **`SELECT DISTINCT ON (expr, ...)`** (`parser-select-distinct-on`).
+  - **What it is:** a Turso SQLite-mode extension, not in SQLite.
+  - **How it works:** the keys go to
+    `EmbeddedDatabase.ExecuteDistinctOnSelect`. It sorts by ORDER BY with the
+    keys as hidden result columns, then keeps the first row of each key under
+    the keys' collations. LIMIT and OFFSET apply after this.
+  - **Shapes:** ordinals, result-column names, `*`, GROUP BY, window keys,
+    compound arms and subqueries work.
+  - **Errors:** upstream's four DISTINCT ON errors are ported. These cover
+    keys that do not lead ORDER BY, aggregate-only keys, volatile select
+    lists, and non-grouped keys.
+  - **Flattening:** a DISTINCT ON derived table is never flattened, because
+    `Distinct` stays set while `DistinctOn` is present.
+- **`LATERAL (subquery)`** (`parser-lateral-subquery`).
+  - **What it is:** a Turso SQLite-mode extension.
+  - **How it works:** a LATERAL derived table runs once for each row on its
+    left, through the evaluator's correlated join path. It is never
+    flattened or reordered.
+  - **Forms:** comma, `JOIN ... ON`, `LEFT JOIN` and chained LATERALs work.
+  - **Errors:** a RIGHT or FULL join that feeds a LATERAL reference fails
+    with upstream's errors. A bare `LATERAL` with no parentheses is still a
+    table name.
+- **`PRAGMA collation_list` and `pragma_collation_list`**
+  (`pragma-collation-list`). Registered collations are listed first, under the
+  name they were registered with. Then RTRIM, NOCASE and BINARY follow, as in
+  Turso.
+- **`PRAGMA automatic_index` and `pragma_automatic_index`**
+  (`pragma-automatic-index`).
+  - **The setting:** it is per connection and on by default. Results never
+    depend on it.
+  - **Still open:** the planner still builds automatic indexes when the
+    setting is off, so two EXPLAIN QUERY PLAN cases differ.
+  - **`pragma_list`:** it now uses the v0.9 `PragmaName` order. That order
+    adds `automatic_index` and `wal_autocheckpoint`, and moves
+    `defer_foreign_keys` and `foreign_key_check` into place.
+- **Join and nesting limits** (`compile-join-table-limit`,
+  `parser-query-nesting-limit`).
+  - **Joins:** a FROM clause with more than 64 tables fails with "at most 64
+    tables in a join".
+  - **Parser nesting:** the parser stops at 500 nested queries with Turso's
+    "Query is nested too deeply (maximum depth 500)".
+  - **Stack guard:** validation and execution check the remaining stack and
+    raise the same error. Before, 200 nested scalar subqueries crashed the
+    process with a stack overflow.
+- **Subqueries in UPSERT DO UPDATE** (`compile-upsert-do-update-subqueries`).
+  - **Before:** these were rejected ("Managed UPSERT DO UPDATE does not
+    support subquery expressions").
+  - **Now:** the SET and WHERE expressions can contain scalar, EXISTS and IN
+    subqueries. These read the target row and `excluded.*` as outer columns.
+  - **Run once:** an uncorrelated subquery runs once, at the first conflict,
+    as SQLite's statement program does. It reuses the BEFORE-trigger memo
+    lifetime.
+  - **`excluded.rowid`:** `excluded.rowid`, `oid` and `_rowid_` now read the
+    rowid the INSERT proposed. A column with that name still wins.
+  - **CTEs:** a CTE of `WITH ... INSERT` is visible in the DO UPDATE
+    subqueries.
+- **Exponential preparation of nested derived tables**
+  (`compile-nested-derived-table-exponential-prepare`).
+  - **Cause:** `DescribeQuery` read a derived table's columns twice per level,
+    through `GetOutputColumns` and `GetRawOutputColumns`, which are the same
+    for anything but a join. Twenty-four levels of `SELECT * FROM (...)` took
+    58 s; they now take milliseconds.
+  - **Flattening:** FROM-subquery flattening now keeps a derived table when
+    substituting its computed columns would copy more than 4,096 expression
+    nodes. Before, 16 levels of `x+x+x+x` grew to 4^16 terms and did not
+    finish.
+- **Error text** (`compile-error-text-v09`).
+  - "subqueries / parameters / non-deterministic functions prohibited in
+    ...", and `the "." operator prohibited in ...`, lose the "are"/"is",
+    as in SQLite and Turso.
+  - The other new texts: "RAISE() may only be used within a
+    trigger-program", `RETURNING may not use "TABLE.*" wildcards`, and
+    "abs() may not be used as a window function".
+- **`Binary GUID` on `AhtolaConnection`** (`sync-binary-guid-option`).
+  - **What it is:** the opt-in from Turso's `TursoConnectionStringBuilder`
+    (`a39fff806b`).
+  - **Default:** an untyped `Guid` still binds as 36-character TEXT.
+  - **With `Binary GUID=True`:** it binds as a 16-byte BLOB on local, remote
+    and WebSocket commands. `DbType.Guid` keeps it TEXT.
+  - **`DbType.Binary`:** this makes it a BLOB in every case, as upstream does.
+
+### Deliberate differences recorded
+
+- **Custom types stay an Ahtola extension in SQLite mode**
+  (`parser-custom-types-sqlite-mode-kept`).
+  - **Upstream:** Turso removed CREATE TYPE/DOMAIN, arrays, structs and
+    `record` from SQLite mode (`41360e480a`), and keeps them for PostgreSQL.
+  - **Ahtola:** it keeps the TYPE/DOMAIN subset behind
+    `ExperimentalCustomTypesEnabled` and the `custom_types` sync experimental
+    feature. Existing users depend on it.
+  - **Corpus:** `turso/record.sqltest` requires `custom_types`, so it is
+    skipped.
+- **The facade's `BinaryGUID` default is still `true`**
+  (`sync-binary-guid-facade-default`).
+  - **Upstream:** Turso's `Turso.Data.Sqlite` facade changed its default to
+    `false` (TEXT).
+  - **Ahtola:** `Ahtola.Data.Sqlite` keeps BLOB. Flipping it would change how
+    existing RDM/DVLS databases store and compare GUID keys, so it needs a
+    product decision.
+- **MVCC: a write over a row whose deleter is still Preparing aborts**
+  (`mvcc-preparing-deleter-commit-dependency`).
+  - **Upstream:** Turso `7e4da7d5f9` lets such a write commit by registering
+    a commit dependency on the deleter.
+  - **Ahtola:** the managed MVCC store has no commit dependencies, so it
+    keeps the conservative write-write conflict. That can be a false abort,
+    never a lost update.
+
+### Remaining v0.9.0-pre.9 differences
+
+The ledger now has **2,531** entries. 93 come from earlier baselines and keep
+their notes. 2,438 are new from this refresh. 16 older markers are closed:
+the corpus changed or this work fixed them.
+
+The new markers group into these themes, largest first.
+
+1. **Parenthesized join groups** (`parenthesized-joins.sqltest`, about 830
+   cases; also some of the schema-table and LATERAL error cases).
+   - **What is missing:** SQLite keeps `(a JOIN b ...)` together as one join
+     source, and lets it have an alias: `(a JOIN b USING(id)) AS g`. Name
+     lookup then works through the group: `g.id`, `a.id`, the merged USING
+     name, and `g.*`.
+   - **Ahtola today:** the parser accepts a parenthesized join without an
+     alias, and flattens it into the left-deep tree.
+   - **Needed:** an AST node for a group, binding rules for its names, and
+     execution that keeps the group as one join input. Effort L.
+2. **RIGHT and FULL join chaining** (`right-full-join-sqlite.sqltest`, about
+   420 cases).
+   - **What fails:** "RIGHT JOIN following another join is not yet
+     supported", "FULL OUTER JOIN chaining is not yet supported", and "FULL
+     OUTER JOIN requires an equality condition in the ON clause".
+   - **Upstream:** Turso 0.9 runs all three, including FULL joins with
+     non-equality ON clauses and FULL joins with a recursive reference.
+     Effort L.
+3. **Aggregate and window misuse diagnostics and scope** (about 200 cases).
+   - **Files:** `aggregate-of-outer-column`, `aggregate-misuse`,
+     `window-aggregate-misuse`, `agg-functions/order-by-aggregate-misuse`,
+     `nested-subquery-scope-depth`, `subquery-in-dropped-order-by` and
+     `exists-order-by-window-computed`.
+   - **What is missing:** SQLite assigns an aggregate whose arguments are all
+     outer columns to the outer query. It reports "misuse of aggregate"
+     instead of "no such column", and "misuse of aliased window function"
+     for window aliases.
+   - **Ahtola today:** it accepts many of these statements, or reports a
+     different error. Effort M.
+4. **JSON** (about 70 cases).
+   - **Files:** `json/json-blob-argument-jsonb-detection`, `json/default`,
+     `json/json_tree_columns` and `json/json-valid-strict`.
+   - **What differs:** how a BLOB argument is detected as JSONB, json_tree
+     column values, and json_valid flags. Effort M.
+5. **Schema expressions and generated columns** (about 100 cases).
+   - **Files:** `schema-expression-self-reference`, `gencol`,
+     `schema-expr-reads-clock`, `create-index-error-message`, `partial_idx`
+     and `alter-rename-table-partial-index-qualifier`.
+   - **What differs:** the order in which upstream checks a schema
+     expression (names before the "prohibited" rules), date('now') in an
+     index, and RAISE in generated columns. Effort M.
+6. **Schema-table qualifier aliases** (`schema-table-column-qualifier.sqltest`,
+   28 cases).
+   - **Rule:** `sqlite_master` and `sqlite_schema` qualify each other's
+     columns, and so do the temp names. `<tbl>.*` accepts only the stored
+     name.
+   - **Ahtola today:** the binder only accepts the name used in FROM.
+     Effort S–M, spread over validation, source rows and compiled routes.
+7. **Encrypted and URI `VACUUM INTO`** (`vacuum_into.sqltest`).
+   - **What is missing:** `file:` URI destinations with `cipher`/`hexkey`,
+     and in-memory destinations (`:memory:`, `file::memory:`, `mode=memory`).
+   - **Ahtola today:** it accepts only plain file paths. Effort M.
+8. **Smaller groups.**
+   - Sequences (`turso/sequence`, `turso/attach/sequence`).
+   - Foreign-key action order (`fk-action-orphan-check`, `foreign_keys`).
+   - The ORDER BY memory planner (`orderby/memory`, `join/memory`).
+   - EQP JSON shapes.
+   - UPDATE FROM, RETURNING timing (`upsert-returning-subqueries-*`), and
+     `turso/alter_column`.
+   - Date/time edge cases, LIKE/GLOB on invalid UTF-8, and substr on an empty
+     BLOB.
+   - Each is listed in the ledger with its observed difference.
+
+### Not ported in this pass
+
+- **Sync local encryption of replicas.**
+  - **Upstream:** `Local Encryption Key` / `LocalEncryptionKey`, the
+    `sync_encryption` experimental gate, cipher validation, and
+    `x-turso-encryption-cipher` on the sync server (`a2ce4093fc`,
+    `e02025236b`, `17558f4c57`).
+  - **Ahtola today:** a managed replica opens its local file unencrypted.
+  - **Note:** the remote client already sends `x-turso-encryption-key`.
+    Upstream's client sends no cipher header; only its sync server reads one.
+- **FTS:** the `en_stem` tokenizer and JSON fields.
+
 ## v0.8.1 gap audit (2026-10-02)
 
 This audit compared four areas of the pinned `v0.8.1` source with Ahtola:

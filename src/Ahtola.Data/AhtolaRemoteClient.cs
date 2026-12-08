@@ -799,7 +799,10 @@ internal sealed partial class AhtolaRemoteClient : IDisposable
     internal static JsonTypeInfo<RemoteBatchResult> BatchResultTypeInfo
         => AhtolaRemoteJsonContext.Default.RemoteBatchResult;
 
-    private static RemoteStatement BuildStatement(string sql, AhtolaParameterCollection parameters, bool wantRows)
+    /// <summary>Binds <see cref="Guid"/> parameters as BLOBs (the connection's Binary GUID option).</summary>
+    internal bool BinaryGuid { get; set; }
+
+    private RemoteStatement BuildStatement(string sql, AhtolaParameterCollection parameters, bool wantRows)
     {
         var bindings = AhtolaParameterBindings.Create(sql, parameters);
         var statement = new RemoteStatement
@@ -814,7 +817,7 @@ internal sealed partial class AhtolaRemoteClient : IDisposable
                 continue;
 
             var parameter = bindings.GetParameter(index);
-            var value = RemoteRequestValue.FromAhtolaValue(parameter.ToValue());
+            var value = RemoteRequestValue.FromAhtolaValue(parameter.ToValue(BinaryGuid));
             var sqlName = bindings.Map.GetName(index);
             if (sqlName is null)
             {

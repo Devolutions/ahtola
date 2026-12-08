@@ -123,7 +123,7 @@ public sealed class TursoV081PragmaAndAggregateGapTests
         using var connection = database.Connect();
         var names = ReadRows(connection, "PRAGMA pragma_list").Select(static row => row[0].AsText()).ToList();
 
-        names.Should().StartWith(["application_id", "auto_vacuum", "busy_timeout"]);
+        names.Should().StartWith(["application_id", "auto_vacuum", "automatic_index", "busy_timeout"]);
         names.Should().Contain(["hexkey", "cipher", "mvcc_group_commit", "fts_merge_threshold", "vdbe_trace"]);
         names.Should().OnlyHaveUniqueItems();
         names.Should().NotContain("fullfsync", "Turso only defines it on Apple builds");

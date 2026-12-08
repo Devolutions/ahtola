@@ -333,7 +333,7 @@ public class AhtolaCommand : DbCommand
                         $"The native provider reported parameter {nativeName ?? $"?{index}"} where the SQL statement references {lexerName ?? $"?{index}"}.");
                 }
                 if (bindings.Map.IsReferenced(index))
-                    preparedStatement.BindParameter(index, bindings.GetParameter(index).ToValue());
+                    preparedStatement.BindParameter(index, bindings.GetParameter(index).ToValue(_connection?.BinaryGuid ?? false));
             }
 
             _nativeStatement?.Dispose();
@@ -619,7 +619,7 @@ public class AhtolaCommand : DbCommand
         for (var index = 1; index <= bindings.Map.Count; index++)
         {
             if (bindings.Map.IsReferenced(index))
-                statement.Bind(index, bindings.GetParameter(index).ToSqlValue());
+                statement.Bind(index, bindings.GetParameter(index).ToSqlValue(_connection?.BinaryGuid ?? false));
         }
     }
 

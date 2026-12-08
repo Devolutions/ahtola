@@ -638,10 +638,10 @@ internal static class IndexExpressionSemantics
             case LiteralExpression:
                 return;
             case CurrentTimeExpression:
-                throw new EmbeddedSqlException($"non-deterministic functions are prohibited in {context}");
+                throw new EmbeddedSqlException($"non-deterministic functions prohibited in {context}");
             case ColumnExpression column:
                 if (!IsIndexTableColumn(tableName, column))
-                    throw new EmbeddedSqlException($"the \".\" operator is prohibited in {context}");
+                    throw new EmbeddedSqlException($"the \".\" operator prohibited in {context}");
                 var name = column.UnqualifiedName ?? column.Name;
                 var columnIndex = Array.FindIndex(
                     table.Columns,
@@ -656,9 +656,9 @@ internal static class IndexExpressionSemantics
                 }
                 return;
             case ParameterExpression:
-                throw new EmbeddedSqlException($"parameters are prohibited in {context}");
+                throw new EmbeddedSqlException($"parameters prohibited in {context}");
             case ScalarSubqueryExpression or ExistsExpression or InSubqueryExpression:
-                throw new EmbeddedSqlException($"subqueries are prohibited in {context}");
+                throw new EmbeddedSqlException($"subqueries prohibited in {context}");
             case StarExpression or QualifiedStarExpression:
                 throw new EmbeddedSqlException($"cannot use '*' in {context}");
             case FunctionExpression function:
@@ -668,7 +668,7 @@ internal static class IndexExpressionSemantics
                     || !IsDeterministicBuiltin(function))
                 {
                     throw new EmbeddedSqlException(
-                        $"non-deterministic functions are prohibited in {context}");
+                        $"non-deterministic functions prohibited in {context}");
                 }
                 foreach (var argument in function.Arguments)
                     ValidateExpression(tableName, table, argument, context);

@@ -313,10 +313,12 @@ internal static class TableValuedFunctionRegistry
     [
         ("application_id", ["application_id"], false),
         ("auto_vacuum", ["auto_vacuum"], false),
+        ("automatic_index", ["automatic_index"], false),
         ("busy_timeout", ["busy_timeout"], false),
         ("cache_spill", ["cache_spill"], false),
         ("capture_data_changes_conn", ["mode", "table", "version"], true),
         ("cipher", ["cipher"], true),
+        ("collation_list", ["seq", "name"], false),
         ("count_changes", ["count_changes"], false),
         ("data_sync_retry", ["data_sync_retry"], false),
         ("database_list", ["seq", "name", "file"], false),

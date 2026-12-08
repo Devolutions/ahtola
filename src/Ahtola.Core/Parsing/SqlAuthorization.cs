@@ -306,6 +306,7 @@ internal static class SqlAuthorization
                 PragmaForeignKeysStatement pragma => ("foreign_keys", Flag(pragma.Enabled)),
                 PragmaDeferForeignKeysStatement pragma => ("defer_foreign_keys", Flag(pragma.Enabled)),
                 PragmaRecursiveTriggersStatement pragma => ("recursive_triggers", Flag(pragma.Enabled)),
+                PragmaAutomaticIndexStatement pragma => ("automatic_index", Flag(pragma.Enabled)),
                 PragmaCaptureDataChangesConnectionStatement pragma => (
                     "capture_data_changes_conn",
                     pragma.Value),
@@ -323,6 +324,7 @@ internal static class SqlAuthorization
                     pragma.Value?.ToString(System.Globalization.CultureInfo.InvariantCulture)),
                 PragmaListTypesStatement => ("list_types", null),
                 PragmaFunctionListStatement => ("function_list", null),
+                PragmaCollationListStatement => ("collation_list", null),
                 PragmaModuleListStatement => ("module_list", null),
                 PragmaMvccGroupCommitStatement pragma => ("mvcc_group_commit", Flag(pragma.Enabled)),
                 PragmaFtsMergeThresholdStatement pragma => (

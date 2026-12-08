@@ -835,6 +835,42 @@ test update-from-returning-may-not-reference-target-alias {
 expect error {
 }
 
+test update-where-may-not-reference-returning-alias {
+    CREATE TABLE t (c1 INT, c2 INT, c3 INT, PRIMARY KEY (c1, c2));
+    INSERT INTO t VALUES (1, 2, 2);
+    UPDATE t SET c3 = 6 WHERE a5 = 2 RETURNING c3 AS a5;
+}
+expect error {
+    no such column: a5
+}
+
+test update-pk-where-may-not-reference-returning-alias {
+    CREATE TABLE t (c1 INT, c2 INT, c3 INT, PRIMARY KEY (c1, c2));
+    INSERT INTO t VALUES (1, 2, 2);
+    UPDATE t SET c1 = 6 WHERE a5 = 2 RETURNING c3 AS a5;
+}
+expect error {
+    no such column: a5
+}
+
+test update-from-where-may-not-reference-returning-alias {
+    CREATE TABLE t (c1 INT, c2 INT, c3 INT, PRIMARY KEY (c1, c2));
+    INSERT INTO t VALUES (1, 2, 2);
+    UPDATE t SET c3 = 6 FROM (SELECT 2 AS k) AS s WHERE a5 = s.k RETURNING c3 AS a5;
+}
+expect error {
+    no such column: a5
+}
+
+test update-from-table-function-may-not-reference-returning-alias {
+    CREATE TABLE t (c1 INT, c2 INT, c3 INT, PRIMARY KEY (c1, c2));
+    INSERT INTO t VALUES (1, 2, 2);
+    UPDATE t SET c3 = 6 FROM json_each(a5) AS j RETURNING c3 AS a5;
+}
+expect error {
+    no such column: a5
+}
+
 @cross-check-integrity
 test update-returning-correlated-in-selfread {
     CREATE TABLE t (id INTEGER PRIMARY KEY, grp INTEGER, val INTEGER, note TEXT);
@@ -1006,6 +1042,27 @@ expect {
     2|1|20
     1|1|10
     3|2|5
+}
+
+# As for UPDATE, SQLite resolves RETURNING through the table name, not the
+# alias of the DELETE target.
+test delete-returning-may-not-reference-target-alias {
+    CREATE TABLE t (a INTEGER);
+    INSERT INTO t VALUES (1);
+    DELETE FROM t AS x RETURNING x.a;
+}
+expect error {
+    no such column: x.a
+}
+
+@cross-check-integrity
+test delete-returning-may-reference-base-table-name-when-aliased {
+    CREATE TABLE t (a INTEGER);
+    INSERT INTO t VALUES (1), (2);
+    DELETE FROM t AS x WHERE x.a = 2 RETURNING t.a, (SELECT t.a + 10);
+}
+expect {
+    2|12
 }
 
 # Arbitrary expressions not referencing columns
@@ -1288,6 +1345,164 @@ test delete-returning-target-selfread-correlated-group-count {
 expect {
     1|1
     2|0
+}
+
+@cross-check-integrity
+test delete-returning-from-subquery-reads-deleted-row {
+    CREATE TABLE log (id INTEGER PRIMARY KEY, v INT);
+    INSERT INTO log VALUES (1, 20), (2, NULL), (3, 0);
+    DELETE FROM log RETURNING id, (SELECT s.w FROM (SELECT log.v * 2 AS w) AS s);
+}
+expect {
+    1|40
+    2|
+    3|0
+}
+
+@cross-check-integrity
+test delete-returning-cte-reads-deleted-row {
+    CREATE TABLE log (id INTEGER PRIMARY KEY, v INT);
+    INSERT INTO log VALUES (1, 20), (2, NULL), (3, 0);
+    DELETE FROM log RETURNING id, (WITH c AS (SELECT log.v * 2 AS w) SELECT w FROM c);
+}
+expect {
+    1|40
+    2|
+    3|0
+}
+
+@cross-check-integrity
+test delete-returning-scalar-subquery-reads-deleted-row {
+    CREATE TABLE log (id INTEGER PRIMARY KEY, v INT);
+    INSERT INTO log VALUES (1, 20), (2, NULL), (3, 0);
+    DELETE FROM log RETURNING id, (SELECT log.v * 2);
+}
+expect {
+    1|40
+    2|
+    3|0
+}
+
+@cross-check-integrity
+test delete-returning-nested-from-subquery-reads-deleted-row {
+    CREATE TABLE log (id INTEGER PRIMARY KEY, v INT);
+    INSERT INTO log VALUES (1, 20), (2, NULL), (3, 0);
+    DELETE FROM log RETURNING id, (SELECT w FROM (SELECT s.w FROM (SELECT log.v * 2 AS w) AS s));
+}
+expect {
+    1|40
+    2|
+    3|0
+}
+
+@cross-check-integrity
+test delete-returning-compound-from-subquery-reads-deleted-row {
+    CREATE TABLE log (id INTEGER PRIMARY KEY, v INT);
+    INSERT INTO log VALUES (1, 20), (2, NULL), (3, 0);
+    DELETE FROM log RETURNING id, (SELECT s.w FROM (SELECT log.v * 2 AS w UNION ALL SELECT 5) AS s LIMIT 1);
+}
+expect {
+    1|40
+    2|
+    3|0
+}
+
+@cross-check-integrity
+test delete-returning-compound-cte-reads-deleted-row {
+    CREATE TABLE log (id INTEGER PRIMARY KEY, v INT);
+    INSERT INTO log VALUES (1, 20), (2, NULL), (3, 0);
+    DELETE FROM log RETURNING id, (WITH c AS (SELECT log.v * 2 AS w UNION ALL SELECT log.id) SELECT max(w) FROM c);
+}
+expect {
+    1|40
+    2|2
+    3|3
+}
+
+@cross-check-integrity
+test delete-returning-recursive-cte-reads-deleted-row {
+    CREATE TABLE log (id INTEGER PRIMARY KEY, v INT);
+    INSERT INTO log VALUES (1, 20), (2, NULL), (3, 0);
+    DELETE FROM log RETURNING id, (WITH RECURSIVE r(x) AS (SELECT log.v UNION ALL SELECT x + 1 FROM r WHERE x < log.v + 2) SELECT count(*) FROM r);
+}
+expect {
+    1|3
+    2|1
+    3|3
+}
+
+@cross-check-integrity
+test delete-returning-nested-scalar-subquery-reads-deleted-row {
+    CREATE TABLE log (id INTEGER PRIMARY KEY, v INT);
+    INSERT INTO log VALUES (1, 20), (2, NULL), (3, 0);
+    DELETE FROM log RETURNING id, (SELECT (SELECT log.v));
+}
+expect {
+    1|20
+    2|
+    3|0
+}
+
+@cross-check-integrity
+test delete-returning-nested-scalar-subquery-with-from-subquery-reads-deleted-row {
+    CREATE TABLE log (id INTEGER PRIMARY KEY, v INT);
+    INSERT INTO log VALUES (1, 20), (2, NULL), (3, 0);
+    DELETE FROM log RETURNING id, (SELECT (SELECT w FROM (SELECT log.v AS w)));
+}
+expect {
+    1|20
+    2|
+    3|0
+}
+
+@cross-check-integrity
+test delete-returning-scalar-subquery-inside-from-subquery-reads-deleted-row {
+    CREATE TABLE log (id INTEGER PRIMARY KEY, v INT);
+    INSERT INTO log VALUES (1, 20), (2, NULL), (3, 0);
+    DELETE FROM log RETURNING id, (SELECT x FROM (SELECT (SELECT log.v) AS x));
+}
+expect {
+    1|20
+    2|
+    3|0
+}
+
+@cross-check-integrity
+test delete-returning-nested-exists-reads-deleted-row {
+    CREATE TABLE log (id INTEGER PRIMARY KEY, v INT);
+    INSERT INTO log VALUES (1, 20), (2, NULL), (3, 0);
+    DELETE FROM log RETURNING id, (SELECT 1 WHERE EXISTS (SELECT 1 WHERE log.v = 20));
+}
+expect {
+    1|1
+    2|
+    3|
+}
+
+@cross-check-integrity
+test delete-returning-nested-in-subquery-reads-deleted-row {
+    CREATE TABLE log (id INTEGER PRIMARY KEY, v INT);
+    INSERT INTO log VALUES (1, 20), (2, NULL), (3, 0);
+    DELETE FROM log RETURNING id, (SELECT 1 WHERE 0 IN (SELECT log.v));
+}
+expect {
+    1|
+    2|
+    3|1
+}
+
+@cross-check-integrity
+test delete-returning-from-subquery-with-where-subquery {
+    CREATE TABLE log (id INTEGER PRIMARY KEY, v INT);
+    INSERT INTO log VALUES (1, 20), (2, NULL), (3, 0), (4, 7);
+    DELETE FROM log
+    WHERE id IN (SELECT id FROM log WHERE id < 4)
+    RETURNING id, (SELECT s.w FROM (SELECT log.v * 2 AS w) AS s);
+}
+expect {
+    1|40
+    2|
+    3|0
 }
 
 # Complex WHERE clauses with BETWEEN
@@ -2528,4 +2743,133 @@ expect {
     1|1|1
     rowid
     1
+}
+
+# A trigger body is compiled into a program of its own, whose subqueries are
+# numbered from the start again. Its scalar subquery must not take the place of
+# the RETURNING clause's, which would lose the TEXT affinity of `a` and compare
+# '1' with 1 as different.
+@cross-check-integrity
+test returning-subquery-affinity-with-trigger-subquery {
+    CREATE TABLE t(a TEXT, i INTEGER);
+    CREATE TABLE log(m);
+    INSERT INTO t VALUES ('1', 1);
+    CREATE TRIGGER tr_update BEFORE UPDATE ON t BEGIN
+        INSERT INTO log VALUES ((SELECT a FROM t));
+    END;
+    CREATE TRIGGER tr_insert AFTER INSERT ON t BEGIN
+        INSERT INTO log VALUES ((SELECT a FROM t LIMIT 1));
+    END;
+    UPDATE t SET i = 2 RETURNING (SELECT a FROM t) = 1;
+    INSERT INTO t VALUES ('2', 2) RETURNING (SELECT a FROM t WHERE i = 2 LIMIT 1) = 1;
+}
+expect {
+    1
+    1
+}
+
+# RETURNING reads the written row from registers (SQLite's NC_UBaseReg), so an
+# aggregate over a column of that row belongs to the subquery.
+@cross-check-integrity
+test returning-subquery-aggregates-returned-row {
+    CREATE TABLE t(a INTEGER PRIMARY KEY, b);
+    INSERT INTO t VALUES (1, 10), (2, 20);
+    CREATE TABLE u(x, y);
+    INSERT INTO u VALUES (1, 5), (2, 6);
+    UPDATE t SET b = 1 RETURNING (SELECT sum(t.a));
+    DELETE FROM t WHERE a = 2 RETURNING (SELECT sum(t.a));
+    INSERT INTO t VALUES (3, 30) RETURNING (SELECT sum(t.a));
+    UPDATE t SET b = 1 RETURNING (SELECT sum(t.a) FROM u);
+    UPDATE t SET b = 2 FROM u WHERE u.x = t.a RETURNING (SELECT sum(t.a));
+}
+expect {
+    1
+    2
+    2
+    3
+    2
+    6
+    1
+}
+
+# The RETURNING row is found only by an unqualified table name (resolve.c
+# lookupName), so a name qualified with the database is not found.
+test returning-database-qualified-column {
+    CREATE TABLE t(a, b);
+    INSERT INTO t VALUES (1, 10), (2, 20);
+    DELETE FROM t WHERE a = 1 RETURNING main.t.a;
+}
+expect error {
+    no such column: main.t.a
+}
+
+test returning-subquery-database-qualified-column {
+    CREATE TABLE t(a, b);
+    INSERT INTO t VALUES (1, 10), (2, 20);
+    UPDATE t SET b = 0 WHERE a = 1 RETURNING t.a, (SELECT t.b + main.t.a);
+}
+expect error {
+    no such column: main.t.a
+}
+
+test returning-insert-database-qualified-column {
+    CREATE TABLE t(a, b);
+    INSERT INTO t VALUES (3, 30) RETURNING main.t.a;
+}
+expect error {
+    no such column: main.t.a
+}
+
+# SQLite expands the RETURNING list after it resolves its names
+# (sqlite3ExpandReturning), and the TABLE.* message replaces a name error.
+# So the TABLE.* error wins in any order of the terms.
+test returning-table-star-before-unknown-column {
+    CREATE TABLE t(a, b);
+    INSERT INTO t VALUES (1, 3) RETURNING t.*, nosuch;
+}
+expect error {
+    RETURNING may not use "TABLE.\*" wildcards
+}
+
+test returning-table-star-after-unknown-column {
+    CREATE TABLE t(a, b);
+    INSERT INTO t VALUES (1, 3) RETURNING nosuch, t.*;
+}
+expect error {
+    RETURNING may not use "TABLE.\*" wildcards
+}
+
+test update-returning-table-star-after-unknown-column {
+    CREATE TABLE t(a, b);
+    INSERT INTO t VALUES (1, 3);
+    UPDATE t SET b = 4 RETURNING nosuch, t.*;
+}
+expect error {
+    RETURNING may not use "TABLE.\*" wildcards
+}
+
+test delete-returning-table-star-before-unknown-column {
+    CREATE TABLE t(a, b);
+    INSERT INTO t VALUES (1, 3);
+    DELETE FROM t RETURNING t.*, nosuch;
+}
+expect error {
+    RETURNING may not use "TABLE.\*" wildcards
+}
+
+test returning-table-star-after-unknown-function {
+    CREATE TABLE t(a, b);
+    INSERT INTO t VALUES (1, 3) RETURNING nosuch(a), t.*;
+}
+expect error {
+    RETURNING may not use "TABLE.\*" wildcards
+}
+
+# Without TABLE.*, the name error stays.
+test returning-star-then-unknown-column {
+    CREATE TABLE t(a, b);
+    INSERT INTO t VALUES (1, 3) RETURNING *, nosuch;
+}
+expect error {
+    no such column: nosuch
 }
