@@ -587,8 +587,9 @@ public sealed class ManagedPragmaRuntimeSliceTests
         ReadRows(connection, "PRAGMA module_list;")
             .Should().Contain(row => row[0] == SqlValue.Text("generate_series"));
 
-        // Unrecognized pragmas follow SQLite's silent no-op behavior.
-        Execute(connection, "PRAGMA automatic_index;");
+        // Unrecognized pragmas follow SQLite's silent no-op behavior. (automatic_index is
+        // implemented since v0.9.0-pre.9, so it now returns a row.)
+        Execute(connection, "PRAGMA no_such_ahtola_pragma;");
 
         ReadRows(connection, "PRAGMA temp.database_list;")
             .Select(row => row[1].AsText())
