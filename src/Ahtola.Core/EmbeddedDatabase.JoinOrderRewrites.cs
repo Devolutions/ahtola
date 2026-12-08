@@ -177,7 +177,8 @@ public sealed partial class EmbeddedDatabase
     }
 
     private static bool JoinOrderContainsUnsupportedKind(TableSource? source)
-        => source is JoinTableSource join
+        => source is DerivedTableSource { Lateral: true }
+            || source is JoinTableSource join
             && (join.Kind.ProducesLeftShapeOnly()
                 || JoinOrderContainsUnsupportedKind(join.Left)
                 || JoinOrderContainsUnsupportedKind(join.Right));

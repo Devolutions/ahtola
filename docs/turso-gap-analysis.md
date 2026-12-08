@@ -1164,8 +1164,8 @@ repository.
 ### 9.1 Managed Cloud replica support matrix
 
 The historical analysis baseline is Turso v0.7.2, but current sync behavior is
-audited against the read-only submodule pinned at **v0.8.1**
-(`8549c1659`; the 2026-10-02 audit in `turso-remaining-gap-plan.md`). Citations that explicitly name v0.7.2 remain historical baseline
+audited against the read-only submodule pinned at **v0.9.0-pre.9**
+(`9a5eaeed26`; the 2026-12-07 audit in `turso-remaining-gap-plan.md`). Citations that explicitly name v0.7.2 remain historical baseline
 evidence; the submodule pointer is the source of truth for current parity work.
 
 This matrix applies only to the pure-managed `ManagedReplicaConnectionHost`
@@ -1840,6 +1840,34 @@ Items that exist only in Turso's C binding, CLI, JavaScript binding or sync
 internals are classified as out of scope for this port. MVCC group commit and
 the product-scale projects stay open. Both lists are in
 `turso-remaining-gap-plan.md`. The expected-failures ledger is unchanged.
+
+### F12 — v0.9.0-pre.9 gap audit (2026-12-07)
+
+The pin moved to `v0.9.0-pre.9` (`9a5eaeed26`), and the corpus was refreshed:
+252 new files, 271 changed files and 1 deleted file. The inventory grows
+229 → **242** entries, all closed:
+
+- `parser-select-distinct-on` and `parser-lateral-subquery`: Turso's
+  SQLite-mode `SELECT DISTINCT ON` and `LATERAL (subquery)`.
+- `pragma-collation-list` and `pragma-automatic-index`. For automatic_index,
+  the setting is ported; its effect on the planner is not.
+- `compile-join-table-limit` and `parser-query-nesting-limit`. Before the
+  nesting limit, deep nesting crashed the process with a stack overflow.
+- `compile-upsert-do-update-subqueries`: subqueries, `excluded.rowid` and CTE
+  scope in DO UPDATE.
+- `compile-nested-derived-table-exponential-prepare`: nested derived tables
+  now prepare in linear time. Before, one new corpus case hung the run.
+- `compile-error-text-v09` and `sync-binary-guid-option`.
+- Recorded differences:
+  - `sync-binary-guid-facade-default`: the facade still binds BLOB;
+  - `parser-custom-types-sqlite-mode-kept`: TYPE/DOMAIN stays an Ahtola
+    extension in SQLite mode;
+  - `mvcc-preparing-deleter-commit-dependency`: a conservative abort.
+
+The refreshed corpus exposed 2,438 new ledger markers (2,531 total, with 16 older markers closed). Most come from two features that
+the parser and binder do not have: parenthesized join groups with aliases,
+and RIGHT/FULL join chaining. `turso-remaining-gap-plan.md` lists all the
+themes.
 
 
 ## Appendix A — Inventory JSON schema

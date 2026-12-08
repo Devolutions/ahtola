@@ -367,6 +367,9 @@ internal sealed record PragmaDeferForeignKeysStatement(bool? Enabled, string? Sc
 
 internal sealed record PragmaRecursiveTriggersStatement(bool? Enabled, string? Schema = null) : ParsedStatement;
 
+/// <summary><c>PRAGMA automatic_index</c>: a connection setting, on by default (Turso v0.9).</summary>
+internal sealed record PragmaAutomaticIndexStatement(bool? Enabled, string? Schema = null) : ParsedStatement;
+
 /// <summary>
 /// Turso's connection-scoped public change-data-capture configuration. A null
 /// value queries the active configuration; otherwise it is <c>mode[,table]</c>.
@@ -435,6 +438,9 @@ internal sealed record PragmaListStatement(string? Schema = null) : ParsedStatem
 internal sealed record PragmaListTypesStatement(string? Schema = null) : ParsedStatement;
 
 internal sealed record PragmaFunctionListStatement(string? Schema = null) : ParsedStatement;
+
+/// <summary><c>PRAGMA collation_list</c>: the collations the connection can use (seq, name).</summary>
+internal sealed record PragmaCollationListStatement(string? Schema = null) : ParsedStatement;
 
 internal sealed record PragmaModuleListStatement(string? Schema = null) : ParsedStatement;
 
@@ -555,7 +561,14 @@ internal sealed record SelectStatement(
     IReadOnlyList<NamedWindowDefinition> NamedWindows,
     IReadOnlyList<OrderByTerm> OrderBy,
     Expression? Limit,
-    Expression? Offset) : QueryStatement;
+    Expression? Offset,
+    // SELECT DISTINCT ON (k1, ...), Turso's PostgreSQL-style extension: keep the first row of
+    // each group of equal keys, in ORDER BY order. Each key is kept as an ascending ORDER BY
+    // term so an integer key is a select-list position. Null for every other SELECT. Distinct
+    // stays true when this is set, so every rewrite that must not touch a duplicate-eliminating
+    // SELECT leaves it alone; EmbeddedDatabase.ExecuteDistinctOnSelect clears both before it
+    // runs the sorted query.
+    IReadOnlyList<OrderByTerm>? DistinctOn = null) : QueryStatement;
 
 // A VALUES(...) row-set expression. It is a first-class query term so it can appear
 // at the top level, inside FROM/JOIN as a derived table, as a scalar/IN/EXISTS
@@ -658,7 +671,12 @@ internal sealed record TableValuedFunctionSource(
     string? Alias = null,
     string? Schema = null) : TableSource;
 
-internal sealed record DerivedTableSource(QueryStatement Query, string? Alias) : TableSource;
+/// <summary>
+/// A parenthesized subquery in FROM. <see cref="Lateral"/> marks Turso's
+/// <c>LATERAL (subquery)</c> extension: the subquery may read the FROM items on its left and
+/// runs once for each of their rows (turso-src v0.9 sqlite/parser parser.rs, core/translate).
+/// </summary>
+internal sealed record DerivedTableSource(QueryStatement Query, string? Alias, bool Lateral = false) : TableSource;
 
 internal sealed record JoinTableSource(
     TableSource Left,

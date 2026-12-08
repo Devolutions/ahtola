@@ -1,5 +1,108 @@
 @database :memory:
 
+test fk-pragma-no-op-in-transaction {
+    PRAGMA foreign_keys=ON;
+    BEGIN;
+    PRAGMA foreign_keys=OFF;
+    PRAGMA foreign_keys;
+    ROLLBACK;
+    SAVEPOINT s;
+    PRAGMA foreign_keys=OFF;
+    PRAGMA foreign_keys;
+    RELEASE s;
+    PRAGMA foreign_keys;
+}
+expect {
+    1
+    1
+    1
+}
+
+test fk-pragma-no-op-in-transaction-cascade {
+    PRAGMA foreign_keys=OFF;
+    CREATE TABLE p(a PRIMARY KEY);
+    CREATE TABLE c(a REFERENCES p(a) ON DELETE CASCADE);
+    INSERT INTO p VALUES(1);
+    INSERT INTO c VALUES(1);
+    BEGIN;
+    PRAGMA foreign_keys=ON;
+    DELETE FROM p;
+    COMMIT;
+    SELECT count(*) FROM c;
+    PRAGMA foreign_keys;
+}
+expect {
+    1
+    0
+}
+
+test fk-pragma-off-in-transaction-still-blocks-parent-delete {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(a PRIMARY KEY);
+    CREATE TABLE c(a REFERENCES p(a));
+    INSERT INTO p VALUES(1);
+    INSERT INTO c VALUES(1);
+    BEGIN;
+    PRAGMA foreign_keys=OFF;
+    DELETE FROM p;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# A child row matches a parent key the way `parent_col = child_col` compares,
+# with affinity, also when the child column has no index.
+@cross-check-integrity
+test fk-delete-parent-finds-child-of-other-affinity {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(a TEXT PRIMARY KEY);
+    CREATE TABLE c(x INTEGER REFERENCES p(a));
+    INSERT INTO p VALUES ('1');
+    INSERT INTO c VALUES ('1');
+    DELETE FROM p;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-delete-rowid-parent-finds-text-child {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(a INTEGER PRIMARY KEY);
+    CREATE TABLE c(x TEXT REFERENCES p(a));
+    INSERT INTO p VALUES (1);
+    INSERT INTO c VALUES (1);
+    DELETE FROM p;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# An FK action finds the child rows with `OLD.parent_col = child_col`. When the
+# parent column is the rowid, OLD.parent_col has INTEGER affinity, so the text
+# '1' in an untyped child column matches the parent key 1.
+@cross-check-integrity
+test fk-actions-rowid-parent-find-text-child {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, b, UNIQUE(id, b));
+    CREATE TABLE c_cascade(x REFERENCES p(id) ON DELETE CASCADE);
+    CREATE TABLE c_set_null(x REFERENCES p(id) ON DELETE SET NULL);
+    CREATE TABLE c_update(x REFERENCES p ON UPDATE CASCADE);
+    CREATE TABLE c_multi(x, y, FOREIGN KEY(x, y) REFERENCES p(id, b) ON DELETE CASCADE);
+    INSERT INTO p VALUES (1, 'a'), (2, 'b');
+    INSERT INTO c_cascade VALUES ('1');
+    INSERT INTO c_set_null VALUES ('1');
+    INSERT INTO c_update VALUES ('2');
+    INSERT INTO c_multi VALUES ('1', 'a');
+    DELETE FROM p WHERE id = 1;
+    UPDATE p SET id = 3 WHERE id = 2;
+    SELECT (SELECT count(*) FROM c_cascade), (SELECT quote(x) FROM c_set_null),
+           (SELECT quote(x) FROM c_update), (SELECT count(*) FROM c_multi);
+}
+expect {
+    0|NULL|3|0
+}
+
 @cross-check-integrity
 test fk-basic-ok {
     PRAGMA foreign_keys=ON;
@@ -187,6 +290,140 @@ test fk-rowid-alias-parent-missing {
 expect error {
 }
 
+# A parent column named rowid, oid or _rowid_ is the real column when the
+# table has one. Only a name that is not a column of the table means the rowid,
+# and the rowid cannot be a parent key.
+@cross-check-integrity
+test fk-parent-column-named-oid {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(oid int PRIMARY KEY);
+    CREATE TABLE c(x REFERENCES p(oid));
+    INSERT INTO p VALUES (1);
+    INSERT INTO c VALUES (1);
+    SELECT x FROM c;
+}
+expect {
+    1
+}
+
+test fk-parent-column-named-oid-missing {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(oid int PRIMARY KEY);
+    CREATE TABLE c(x REFERENCES p(oid));
+    INSERT INTO c VALUES (2);
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-parent-text-column-named-rowid {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, rowid TEXT UNIQUE);
+    CREATE TABLE c(x REFERENCES p(rowid));
+    INSERT INTO p VALUES (1, 'a');
+    INSERT INTO c VALUES ('a');
+    SELECT x FROM c;
+}
+expect {
+    a
+}
+
+test fk-parent-text-column-named-rowid-is-not-the-rowid {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, rowid TEXT UNIQUE);
+    CREATE TABLE c(x REFERENCES p(rowid));
+    INSERT INTO p VALUES (1, 'a');
+    INSERT INTO c VALUES (1);
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-parent-text-column-named-rowid-update-cascade {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, rowid TEXT UNIQUE);
+    CREATE TABLE c(x REFERENCES p(rowid) ON UPDATE CASCADE);
+    INSERT INTO p VALUES (1, 'a');
+    INSERT INTO c VALUES ('a');
+    UPDATE p SET rowid = 'b';
+    SELECT x FROM c;
+}
+expect {
+    b
+}
+
+@cross-check-integrity
+test fk-parent-text-column-named-rowid-delete-cascade {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, rowid TEXT UNIQUE);
+    CREATE TABLE c(x REFERENCES p(rowid) ON DELETE CASCADE);
+    INSERT INTO p VALUES (1, 'a');
+    INSERT INTO c VALUES ('a');
+    DELETE FROM p;
+    SELECT count(*) FROM c;
+}
+expect {
+    0
+}
+
+@cross-check-integrity
+test fk-parent-text-column-named-rowid-deferred-parent-insert {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, rowid TEXT UNIQUE);
+    CREATE TABLE c(x REFERENCES p(rowid) DEFERRABLE INITIALLY DEFERRED);
+    BEGIN;
+    INSERT INTO c VALUES ('a');
+    INSERT INTO p VALUES (5, 'a');
+    COMMIT;
+    SELECT x FROM c;
+}
+expect {
+    a
+}
+
+@cross-check-integrity
+test fk-parent-rowid-alias-named-rowid {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(rowid INTEGER PRIMARY KEY);
+    CREATE TABLE c(x REFERENCES p(rowid));
+    INSERT INTO p VALUES (7);
+    INSERT INTO c VALUES (7);
+    SELECT x FROM c;
+}
+expect {
+    7
+}
+
+test fk-parent-rowid-without-such-column-is-a-mismatch {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(x REFERENCES p(rowid));
+    INSERT INTO p VALUES (1);
+    INSERT INTO c VALUES (1);
+}
+expect error {
+    foreign key mismatch - "c" referencing "p"
+}
+
+# The parent insert does not give a, so the rowid is generated. The new parent
+# key must use that rowid for a.
+@cross-check-integrity
+test fk-composite-parent-key-with-generated-rowid-deferred-parent-insert {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE q(a INTEGER PRIMARY KEY, b, UNIQUE(a, b));
+    CREATE TABLE c(x, y, FOREIGN KEY(x, y) REFERENCES q(a, b) DEFERRABLE INITIALLY DEFERRED);
+    BEGIN;
+    INSERT INTO c VALUES (1, 'z');
+    INSERT INTO q(b) VALUES ('z');
+    COMMIT;
+    SELECT x, y FROM c;
+}
+expect {
+    1|z
+}
+
 @cross-check-integrity
 test fk-update-child-noop-ok {
     PRAGMA foreign_keys=ON;
@@ -338,6 +575,47 @@ expect {
     5|5
 }
 
+# A multi-row INSERT checks an immediate FK at the end of the statement, so a
+# later row can insert the parent of an earlier row.
+@cross-check-integrity
+test fk-self-ipk-multi-row-later-row-inserts-parent {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE n(id INTEGER PRIMARY KEY, parent_id REFERENCES n(id));
+    INSERT INTO n VALUES (1, 2), (2, NULL);
+    SELECT id, parent_id FROM n ORDER BY id;
+}
+expect {
+    1|2
+    2|
+}
+
+@cross-check-integrity
+test fk-self-unique-multi-row-later-row-inserts-parent {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE k(a, b, pa, pb, UNIQUE(a, b), FOREIGN KEY(pa, pb) REFERENCES k(a, b));
+    INSERT INTO k VALUES (1, 1, 2, 2), (2, 2, NULL, NULL);
+    INSERT INTO k SELECT 3, 3, 4, 4 UNION ALL SELECT 4, 4, NULL, NULL;
+    SELECT a, b, pa, pb FROM k ORDER BY a;
+}
+expect {
+    1|1|2|2
+    2|2||
+    3|3|4|4
+    4|4||
+}
+
+# A parent that no later row inserts still fails the statement.
+@cross-check-integrity
+test fk-self-ipk-multi-row-orphan-rolls-back-statement {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE n(id INTEGER PRIMARY KEY, parent_id REFERENCES n(id));
+    BEGIN;
+    INSERT INTO n VALUES (10, NULL);
+    INSERT INTO n VALUES (1, 3), (2, NULL);
+}
+expect error {
+}
+
 # Self-reference with mismatched value: should fail immediately (no counter semantics used)
 @cross-check-integrity
 test fk-self-ipk-single-mismatch {
@@ -470,6 +748,214 @@ test fk-parent-unique-index-missing {
 expect error {
 }
 
+test fk-child-column-unknown {
+    CREATE TABLE p(id PRIMARY KEY);
+    CREATE TABLE c(a, FOREIGN KEY(zz) REFERENCES p(id));
+}
+expect error {
+    unknown column "zz" in foreign key definition
+}
+
+test fk-child-column-unknown-keeps-spelling {
+    CREATE TABLE p(id PRIMARY KEY);
+    CREATE TABLE c(a, FOREIGN KEY("ZZ") REFERENCES p(id));
+}
+expect error {
+    (?-i)unknown column "ZZ" in foreign key definition
+}
+
+test fk-child-column-unknown-in-composite-key {
+    CREATE TABLE p(a, b, UNIQUE(a, b));
+    CREATE TABLE c(x, FOREIGN KEY(x, nope) REFERENCES p(a, b));
+}
+expect error {
+    unknown column "nope" in foreign key definition
+}
+
+test fk-child-column-rowid-is-unknown {
+    CREATE TABLE p(id PRIMARY KEY);
+    CREATE TABLE c(a, FOREIGN KEY(rowid) REFERENCES p(id));
+}
+expect error {
+    unknown column "rowid" in foreign key definition
+}
+
+# The child columns are checked before the parent table is looked up.
+test fk-child-column-unknown-with-missing-parent {
+    CREATE TABLE c(a, FOREIGN KEY(zz) REFERENCES nosuch(id));
+}
+expect error {
+    unknown column "zz" in foreign key definition
+}
+
+@cross-check-integrity
+test fk-child-column-matches-in-any-case {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id PRIMARY KEY);
+    CREATE TABLE c("Mixed", FOREIGN KEY(mixed) REFERENCES p(id));
+    INSERT INTO p VALUES (1);
+    INSERT INTO c VALUES (1);
+    SELECT * FROM c;
+}
+expect {
+    1
+}
+
+@cross-check-integrity
+test fk-child-column-unknown-if-not-exists-skips-existing-table {
+    CREATE TABLE p(id PRIMARY KEY);
+    CREATE TABLE c(a);
+    CREATE TABLE IF NOT EXISTS c(a, FOREIGN KEY(zz) REFERENCES p(id));
+    SELECT count(*) FROM c;
+}
+expect {
+    0
+}
+
+# A parent key without a UNIQUE index is a mismatch, but only statements that
+# check the key report it. An UPDATE that does not assign the FK column succeeds.
+@cross-check-integrity
+test fk-mismatch-update-other-column-ok {
+    CREATE TABLE p(a, b);
+    CREATE TABLE c(x, y REFERENCES p(b));
+    INSERT INTO c VALUES (1, NULL);
+    PRAGMA foreign_keys=ON;
+    UPDATE c SET x = 2;
+    SELECT * FROM c;
+}
+expect {
+    2|
+}
+
+@cross-check-integrity
+test fk-mismatch-update-from-other-column-ok {
+    CREATE TABLE p(a, b);
+    CREATE TABLE c(x, y REFERENCES p(b));
+    CREATE TABLE t(v);
+    INSERT INTO t VALUES (5);
+    INSERT INTO c VALUES (1, NULL);
+    PRAGMA foreign_keys=ON;
+    UPDATE c SET x = t.v FROM t;
+    SELECT * FROM c;
+}
+expect {
+    5|
+}
+
+test fk-mismatch-update-fk-column {
+    CREATE TABLE p(a, b);
+    CREATE TABLE c(x, y REFERENCES p(b));
+    INSERT INTO c VALUES (1, NULL);
+    PRAGMA foreign_keys=ON;
+    UPDATE c SET y = 2;
+}
+expect error {
+    foreign key mismatch - "c" referencing "p"
+}
+
+@cross-check-integrity
+test fk-mismatch-update-parent-other-column-ok {
+    CREATE TABLE p(a, b);
+    CREATE TABLE c(x, y REFERENCES p(b));
+    INSERT INTO p VALUES (1, 1);
+    PRAGMA foreign_keys=ON;
+    UPDATE p SET a = 2;
+    SELECT * FROM p;
+}
+expect {
+    2|1
+}
+
+test fk-mismatch-self-ref-update-parent-key {
+    CREATE TABLE c(id INTEGER PRIMARY KEY, x, y REFERENCES c(x));
+    INSERT INTO c VALUES (1, 1, NULL);
+    PRAGMA foreign_keys=ON;
+    UPDATE c SET x = 7;
+}
+expect error {
+    foreign key mismatch - "c" referencing "c"
+}
+
+test fk-mismatch-self-ref-deferred-update-parent-key {
+    CREATE TABLE c(id INTEGER PRIMARY KEY, x, y REFERENCES c(x) DEFERRABLE INITIALLY DEFERRED);
+    INSERT INTO c VALUES (1, 1, NULL);
+    PRAGMA foreign_keys=ON;
+    UPDATE c SET x = 7;
+}
+expect error {
+    foreign key mismatch - "c" referencing "c"
+}
+
+test fk-mismatch-self-ref-upsert-parent-key {
+    CREATE TABLE c(id INTEGER PRIMARY KEY, x, y REFERENCES c(x));
+    INSERT INTO c VALUES (1, 1, NULL);
+    PRAGMA foreign_keys=ON;
+    INSERT INTO c VALUES (1, 1, NULL) ON CONFLICT(id) DO UPDATE SET x = 9;
+}
+expect error {
+    foreign key mismatch - "c" referencing "c"
+}
+
+@cross-check-integrity
+test fk-mismatch-self-ref-update-other-column-ok {
+    CREATE TABLE c(id INTEGER PRIMARY KEY, x, y REFERENCES c(x));
+    INSERT INTO c VALUES (1, 1, NULL);
+    PRAGMA foreign_keys=ON;
+    UPDATE c SET id = 7;
+    SELECT * FROM c;
+}
+expect {
+    7|1|
+}
+
+# A self-referencing FK is checked whenever the UPDATE changes any FK key of
+# the table, even when its own child columns are not assigned.
+test fk-mismatch-self-ref-other-fk-parent-key-changed {
+    CREATE TABLE c(x UNIQUE, w, y REFERENCES c(x), z REFERENCES c(w));
+    INSERT INTO c VALUES (1, 1, NULL, NULL);
+    PRAGMA foreign_keys=ON;
+    UPDATE c SET x = 5;
+}
+expect error {
+    foreign key mismatch - "c" referencing "c"
+}
+
+test fk-mismatch-self-ref-other-fk-child-key-changed {
+    CREATE TABLE p(a UNIQUE);
+    CREATE TABLE c(w, q REFERENCES p(a), z REFERENCES c(w));
+    INSERT INTO c VALUES (1, NULL, NULL);
+    PRAGMA foreign_keys=ON;
+    UPDATE c SET q = NULL;
+}
+expect error {
+    foreign key mismatch - "c" referencing "c"
+}
+
+test fk-mismatch-self-ref-other-table-parent-key-changed {
+    CREATE TABLE c(x UNIQUE, w, z REFERENCES c(w));
+    CREATE TABLE d(r REFERENCES c(x));
+    INSERT INTO c VALUES (1, 1, NULL);
+    PRAGMA foreign_keys=ON;
+    UPDATE c SET x = 5;
+}
+expect error {
+    foreign key mismatch - "c" referencing "c"
+}
+
+@cross-check-integrity
+test fk-update-parent-key-columns-in-other-order-ok {
+    CREATE TABLE p(b, c, UNIQUE(b, c));
+    CREATE TABLE ch(y, z, FOREIGN KEY(y, z) REFERENCES p(c, b));
+    INSERT INTO p VALUES (1, 2);
+    PRAGMA foreign_keys=ON;
+    UPDATE p SET b = 5;
+    INSERT INTO p VALUES (5, 2) ON CONFLICT(b, c) DO UPDATE SET b = 6;
+    SELECT * FROM p;
+}
+expect {
+    6|2
+}
+
 # NULL in child short-circuits FK check
 @cross-check-integrity
 test fk-child-null-shortcircuit {
@@ -541,6 +1027,53 @@ test fk-deferred-self-unique-parent-affinity-does-not-coerce-same-row-child {
     COMMIT;
 }
 expect error {
+}
+
+# The same with an index on the child key: the new row is not its own child.
+@cross-check-integrity
+test fk-deferred-self-unique-parent-affinity-with-child-index {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(
+        id INTEGER PRIMARY KEY,
+        k INTEGER UNIQUE,
+        pk TEXT REFERENCES t(k) DEFERRABLE INITIALLY DEFERRED
+    );
+    CREATE INDEX t_pk ON t(pk);
+    BEGIN;
+    INSERT INTO t(id, k, pk) VALUES (1, 1, '1');
+    COMMIT;
+}
+expect error {
+}
+
+# The parent-side check of an INSERT runs after the new row is written. It
+# must not count the new row as a child of its own key, or a row that
+# references itself repairs a deferred violation of a different row.
+@cross-check-integrity
+test fk-deferred-self-reference-insert-does-not-repair-other-row {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t1(a INTEGER PRIMARY KEY, b REFERENCES t1(a) DEFERRABLE INITIALLY DEFERRED);
+    BEGIN;
+    INSERT INTO t1 VALUES(1, 99);
+    INSERT INTO t1 VALUES(2, 2);
+    COMMIT;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-deferred-self-reference-insert-does-not-repair-other-row-indexed {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t1(a INTEGER PRIMARY KEY, b REFERENCES t1(a) DEFERRABLE INITIALLY DEFERRED);
+    CREATE INDEX i1 ON t1(b);
+    BEGIN;
+    INSERT INTO t1 VALUES(1, 99);
+    INSERT INTO t1 VALUES(2, 2);
+    COMMIT;
+}
+expect error {
+    FOREIGN KEY constraint failed
 }
 
 @cross-check-integrity
@@ -803,6 +1336,77 @@ test fk-deferred-update-fixes-parent-before-commit {
 }
 expect {
     1|50
+}
+
+# The child FK column is the rowid alias, so it is not stored in the record.
+@cross-check-integrity
+test fk-deferred-insert-parent-fixes-rowid-alias-child {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(pid INTEGER PRIMARY KEY REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED);
+    BEGIN;
+    INSERT INTO c(pid) VALUES(1);
+    INSERT INTO p(id) VALUES(1);
+    COMMIT;
+    SELECT * FROM c;
+}
+expect {
+    1
+}
+
+@cross-check-integrity
+test fk-deferred-update-parent-fixes-rowid-alias-child {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(pid INTEGER PRIMARY KEY REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED);
+    INSERT INTO p VALUES(5);
+    BEGIN;
+    INSERT INTO c(pid) VALUES(2);
+    UPDATE p SET id=2 WHERE id=5;
+    COMMIT;
+    SELECT * FROM c;
+}
+expect {
+    2
+}
+
+@cross-check-integrity
+test fk-update-parent-referenced-by-rowid-alias-child {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(pid INTEGER PRIMARY KEY REFERENCES p(id));
+    INSERT INTO p VALUES(1);
+    INSERT INTO c VALUES(1);
+    UPDATE p SET id=3;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-delete-parent-referenced-by-rowid-alias-child {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(pid INTEGER PRIMARY KEY REFERENCES p(id));
+    INSERT INTO p VALUES(1);
+    INSERT INTO c VALUES(1);
+    DELETE FROM p;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-drop-parent-referenced-by-rowid-alias-child {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(pid INTEGER PRIMARY KEY REFERENCES p(id));
+    INSERT INTO p VALUES(1);
+    INSERT INTO c VALUES(1);
+    DROP TABLE p;
+}
+expect error {
+    FOREIGN KEY constraint failed
 }
 
 # Self-referential: row referencing itself should succeed
@@ -2381,6 +2985,43 @@ expect {
     0
 }
 
+@cross-check-integrity
+test fk-cascade-delete-self-referential-deletes-grandchild-under-sibling {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER REFERENCES t(id) ON DELETE CASCADE);
+    INSERT INTO t VALUES(1,NULL),(2,1),(3,1),(4,2);
+    DELETE FROM t WHERE id=1;
+    SELECT id, k FROM t;
+}
+expect {
+}
+
+@cross-check-integrity
+test fk-cascade-delete-self-referential-tree-across-leaf-pages {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, parent INTEGER REFERENCES t(id) ON DELETE CASCADE, pad TEXT);
+    WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM s WHERE x < 12)
+    INSERT INTO t SELECT x, CASE WHEN x > 1 THEN x / 2 END, printf('%.900c', 'x') FROM s;
+    DELETE FROM t WHERE id = 1;
+    SELECT id FROM t;
+}
+expect {
+}
+
+@cross-check-integrity
+test fk-cascade-delete-into-self-referential-set-null-child-deletes-every-row {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE a(id INTEGER PRIMARY KEY);
+    CREATE TABLE b(id INTEGER PRIMARY KEY, aid INTEGER REFERENCES a(id) ON DELETE CASCADE, p INTEGER REFERENCES b(id) ON DELETE SET NULL);
+    INSERT INTO a VALUES(1);
+    INSERT INTO b VALUES(1,1,NULL),(2,1,1),(3,1,2),(4,1,3);
+    DELETE FROM a WHERE id=1;
+    SELECT count(*) FROM b;
+}
+expect {
+    0
+}
+
 # EXPLAIN should print the recursive FK action once and then stop.
 test fk-cascade-delete-self-referential-explain-terminates {
     PRAGMA foreign_keys=ON;
@@ -2632,6 +3273,102 @@ test fk-setnull-delete-two-table-cycle {
 }
 expect {
     2|
+}
+
+@cross-check-integrity
+test fk-setnull-delete-self-referential-keeps-rows-that-did-not-match {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, p REFERENCES t ON DELETE SET NULL);
+    CREATE INDEX tp ON t(p);
+    INSERT INTO t VALUES (1, NULL), (2, 1), (3, 1);
+    DELETE FROM t WHERE p IS NULL;
+    SELECT * FROM t;
+}
+expect {
+    2|
+    3|
+}
+
+@cross-check-integrity
+test fk-setnull-delete-self-referential-deletes-every-matching-row {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, parent INTEGER REFERENCES t(id) ON DELETE SET NULL);
+    INSERT INTO t VALUES (1, NULL), (2, 1), (3, 2), (4, 3), (5, 4), (6, 5);
+    DELETE FROM t WHERE id > 1;
+    SELECT group_concat(id) FROM t;
+}
+expect {
+    1
+}
+
+@cross-check-integrity
+test fk-setnull-delete-self-referential-index-across-pages-keeps-rows-that-did-not-match {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, p INTEGER REFERENCES t(id) ON DELETE SET NULL, pad TEXT);
+    CREATE INDEX tp ON t(p, pad);
+    WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM s WHERE x < 40)
+    INSERT INTO t SELECT x, CASE WHEN x > 1 THEN 1 END, printf('%.900c', 'x') FROM s;
+    DELETE FROM t WHERE p IS NULL;
+    SELECT count(*) FROM t;
+}
+expect {
+    39
+}
+
+@cross-check-integrity
+test fk-setdefault-delete-self-referential-deletes-every-matching-row {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, parent INTEGER REFERENCES t(id) ON DELETE SET DEFAULT);
+    INSERT INTO t VALUES (1, NULL), (2, 1), (3, 2), (4, 3), (5, 4), (6, 5);
+    DELETE FROM t WHERE id > 1;
+    SELECT group_concat(id) FROM t;
+}
+expect {
+    1
+}
+
+@cross-check-integrity
+test fk-setnull-delete-self-referential-continues-after-first-cell-of-page {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, parent INTEGER REFERENCES t(id) ON DELETE SET NULL, pad TEXT);
+    WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM s WHERE x < 12)
+    INSERT INTO t SELECT x, CASE WHEN x > 1 THEN x - 1 END, printf('%.900c', 'x') FROM s;
+    DELETE FROM t WHERE id > 4;
+    SELECT group_concat(id) FROM t;
+}
+expect {
+    1,2,3,4
+}
+
+@cross-check-integrity
+test fk-setnull-delete-update-write-back-deletes-every-matching-row {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, cref INTEGER REFERENCES c(x) ON UPDATE SET NULL);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, x INTEGER UNIQUE REFERENCES t(id) ON DELETE SET NULL);
+    INSERT INTO t VALUES (1, NULL), (2, NULL), (3, NULL), (4, NULL), (5, NULL), (6, NULL);
+    INSERT INTO c(x) VALUES (2), (3), (4), (5), (6);
+    INSERT INTO t VALUES (1002, 2), (1003, 3), (1004, 4), (1005, 5), (1006, 6);
+    DELETE FROM t WHERE id BETWEEN 2 AND 6;
+    SELECT group_concat(id) FROM t;
+}
+expect {
+    1,1002,1003,1004,1005,1006
+}
+
+@cross-check-integrity
+test fk-setnull-delete-update-write-back-continues-after-first-cell-of-page {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, cref INTEGER REFERENCES c(x) ON UPDATE SET NULL, pad TEXT);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, x INTEGER UNIQUE REFERENCES t(id) ON DELETE SET NULL);
+    WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 12)
+    INSERT INTO t SELECT n, NULL, printf('%.900c', 'x') FROM s;
+    INSERT INTO c(x) VALUES (5);
+    INSERT INTO t VALUES (1005, 5, NULL);
+    DELETE FROM t WHERE id BETWEEN 5 AND 12;
+    SELECT group_concat(id) FROM t;
+}
+expect {
+    1,2,3,4,1005
 }
 
 # Basic ON UPDATE SET NULL
@@ -3660,6 +4397,560 @@ expect {
     10|999
 }
 
+# The foreign keys that reference a table apply to a deleted row in the reverse
+# of the order in which SQLite reads them from the schema: the keys of the
+# table that was created last come first, and within a table the key that was
+# declared last. ON DELETE RESTRICT is one step in this order. It fails only if
+# a child row still references the deleted row when its turn comes.
+
+# The CASCADE is declared last, so it deletes the child row first.
+@cross-check-integrity
+test fk-delete-restrict-declared-before-cascade {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u INT UNIQUE);
+    CREATE TABLE c(b INT REFERENCES p(u) ON DELETE RESTRICT, a INT REFERENCES p(id) ON DELETE CASCADE);
+    INSERT INTO p VALUES (2, 1);
+    INSERT INTO c(a, b) VALUES (2, 1);
+    DELETE FROM p;
+    SELECT count(*) FROM c;
+}
+expect {
+    0
+}
+
+# The RESTRICT is declared last, so it finds the child row.
+@cross-check-integrity
+test fk-delete-cascade-declared-before-restrict {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u INT UNIQUE);
+    CREATE TABLE c(a INT REFERENCES p(id) ON DELETE CASCADE, b INT REFERENCES p(u) ON DELETE RESTRICT);
+    INSERT INTO p VALUES (2, 1);
+    INSERT INTO c VALUES (2, 1);
+    DELETE FROM p;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-drop-parent-restrict-declared-before-cascade {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u INT UNIQUE);
+    CREATE TABLE c(b INT REFERENCES p(u) ON DELETE RESTRICT, a INT REFERENCES p(id) ON DELETE CASCADE);
+    INSERT INTO p VALUES (2, 1);
+    INSERT INTO c(a, b) VALUES (2, 1);
+    DROP TABLE p;
+    SELECT count(*) FROM c;
+}
+expect {
+    0
+}
+
+# The index on the child key finds the rows for RESTRICT.
+@cross-check-integrity
+test fk-delete-restrict-with-index-declared-before-cascade {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u INT UNIQUE);
+    CREATE TABLE c(b INT REFERENCES p(u) ON DELETE RESTRICT, a INT REFERENCES p(id) ON DELETE CASCADE);
+    CREATE INDEX cb ON c(b);
+    INSERT INTO p VALUES (2, 1);
+    INSERT INTO c(a, b) VALUES (2, 1);
+    DELETE FROM p;
+    SELECT count(*) FROM c;
+}
+expect {
+    0
+}
+
+# SET NULL on the other key does not remove the reference that RESTRICT checks.
+@cross-check-integrity
+test fk-delete-restrict-with-index-child-row-stays {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u INT UNIQUE);
+    CREATE TABLE c(b INT REFERENCES p(u) ON DELETE RESTRICT, a INT REFERENCES p(id) ON DELETE SET NULL);
+    CREATE INDEX cb ON c(b);
+    INSERT INTO p VALUES (2, 1);
+    INSERT INTO c(a, b) VALUES (2, 1);
+    DELETE FROM p;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-delete-composite-restrict-declared-before-cascade {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(a INT, b INT, x INT, y INT, PRIMARY KEY(a, b), UNIQUE(x, y));
+    CREATE TABLE c(a INT, b INT, x INT, y INT, FOREIGN KEY(x, y) REFERENCES p(x, y) ON DELETE RESTRICT, FOREIGN KEY(a, b) REFERENCES p(a, b) ON DELETE CASCADE);
+    INSERT INTO p VALUES (1, 2, 3, 4);
+    INSERT INTO c VALUES (1, 2, 3, 4);
+    DELETE FROM p;
+    SELECT count(*) FROM c;
+}
+expect {
+    0
+}
+
+# Two keys on one column. SET NULL is declared last, so it clears the column
+# before RESTRICT looks for the old key.
+@cross-check-integrity
+test fk-delete-restrict-and-set-null-on-one-column {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u INT UNIQUE);
+    CREATE TABLE c(a INT, FOREIGN KEY(a) REFERENCES p(u) ON DELETE RESTRICT, FOREIGN KEY(a) REFERENCES p(u) ON DELETE SET NULL);
+    INSERT INTO p VALUES (1, 10);
+    INSERT INTO c VALUES (10);
+    DELETE FROM p;
+    SELECT a IS NULL FROM c;
+}
+expect {
+    1
+}
+
+# SET NULL is declared last and runs first, so SET DEFAULT finds no child row
+# and the column stays NULL.
+@cross-check-integrity
+test fk-delete-set-default-and-set-null-on-one-column {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u INT UNIQUE);
+    CREATE TABLE c(a INT DEFAULT 7, FOREIGN KEY(a) REFERENCES p(id) ON DELETE SET DEFAULT, FOREIGN KEY(a) REFERENCES p(u) ON DELETE SET NULL);
+    INSERT INTO p VALUES (1, 1), (7, 70);
+    INSERT INTO c VALUES (1);
+    DELETE FROM p WHERE id = 1;
+    SELECT a IS NULL FROM c;
+}
+expect {
+    1
+}
+
+# The RESTRICT key is deferred, and it still fails only at its turn.
+@cross-check-integrity
+test fk-delete-deferred-restrict-declared-before-cascade {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u INT UNIQUE);
+    CREATE TABLE c(b INT REFERENCES p(u) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED, a INT REFERENCES p(id) ON DELETE CASCADE);
+    INSERT INTO p VALUES (2, 1);
+    INSERT INTO c(a, b) VALUES (2, 1);
+    BEGIN;
+    DELETE FROM p;
+    COMMIT;
+    SELECT count(*) FROM c;
+}
+expect {
+    0
+}
+
+# The same order applies when REPLACE deletes the row that is in its way.
+@cross-check-integrity
+test fk-replace-restrict-declared-before-cascade {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u INT UNIQUE);
+    CREATE TABLE c(b INT REFERENCES p(u) ON DELETE RESTRICT, a INT REFERENCES p(id) ON DELETE CASCADE);
+    INSERT INTO p VALUES (2, 1);
+    INSERT INTO c(a, b) VALUES (2, 1);
+    INSERT OR REPLACE INTO p VALUES (2, 5);
+    SELECT count(*) FROM c;
+    SELECT id, u FROM p;
+}
+expect {
+    0
+    2|5
+}
+
+@cross-check-integrity
+test fk-update-or-replace-restrict-declared-before-cascade {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u INT UNIQUE);
+    CREATE TABLE c(b INT REFERENCES p(u) ON DELETE RESTRICT, a INT REFERENCES p(id) ON DELETE CASCADE);
+    INSERT INTO p VALUES (2, 1), (3, 5);
+    INSERT INTO c(a, b) VALUES (2, 1);
+    UPDATE OR REPLACE p SET id = 2 WHERE id = 3;
+    SELECT count(*) FROM c;
+    SELECT id, u FROM p;
+}
+expect {
+    0
+    2|5
+}
+
+# Both keys are on the table itself.
+@cross-check-integrity
+test fk-self-reference-restrict-declared-before-cascade {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, u INT UNIQUE, q INT REFERENCES t(u) ON DELETE RESTRICT, p INT REFERENCES t(id) ON DELETE CASCADE);
+    INSERT INTO t VALUES (2, 1, NULL, NULL);
+    INSERT INTO t(id, u, p, q) VALUES (4, NULL, 2, 1);
+    DELETE FROM t;
+    SELECT count(*) FROM t;
+}
+expect {
+    0
+}
+
+# c2 was created after c1. The CASCADE of c1 deletes the row of c2 through the
+# key of c2 on c1, but the RESTRICT of c2 comes first.
+@cross-check-integrity
+test fk-delete-restrict-in-newer-table-than-cascade {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c1(id INTEGER PRIMARY KEY REFERENCES p(id) ON DELETE CASCADE);
+    CREATE TABLE c2(x INT REFERENCES p(id) ON DELETE RESTRICT, y INT REFERENCES c1(id) ON DELETE CASCADE);
+    INSERT INTO p VALUES (1);
+    INSERT INTO c1 VALUES (1);
+    INSERT INTO c2 VALUES (1, 1);
+    DELETE FROM p;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# Here c2 was created first, so the CASCADE of c1 comes first.
+@cross-check-integrity
+test fk-delete-restrict-in-older-table-than-cascade {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c2(x INT REFERENCES p(id) ON DELETE RESTRICT, y INT REFERENCES c1(id) ON DELETE CASCADE);
+    CREATE TABLE c1(id INTEGER PRIMARY KEY REFERENCES p(id) ON DELETE CASCADE);
+    INSERT INTO p VALUES (1);
+    INSERT INTO c1 VALUES (1);
+    INSERT INTO c2 VALUES (1, 1);
+    DELETE FROM p;
+    SELECT count(*) FROM c2;
+}
+expect {
+    0
+}
+
+# The triggers show the order of the actions: c3, c2, then the keys of c1 from
+# the last one to the first one.
+@cross-check-integrity
+test fk-delete-actions-run-newest-table-first {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE log(x);
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u INT UNIQUE);
+    CREATE TABLE c1(a REFERENCES p(id) ON DELETE CASCADE, b REFERENCES p(u) ON DELETE SET NULL);
+    CREATE TABLE c2(a REFERENCES p(id) ON DELETE CASCADE);
+    CREATE TABLE c3(a REFERENCES p(id) ON DELETE CASCADE);
+    CREATE TRIGGER t1d AFTER DELETE ON c1 BEGIN INSERT INTO log VALUES ('c1.a'); END;
+    CREATE TRIGGER t1u AFTER UPDATE ON c1 BEGIN INSERT INTO log VALUES ('c1.b'); END;
+    CREATE TRIGGER t2d AFTER DELETE ON c2 BEGIN INSERT INTO log VALUES ('c2.a'); END;
+    CREATE TRIGGER t3d AFTER DELETE ON c3 BEGIN INSERT INTO log VALUES ('c3.a'); END;
+    INSERT INTO p VALUES (1, 10);
+    INSERT INTO c1 VALUES (1, 10);
+    INSERT INTO c2 VALUES (1);
+    INSERT INTO c3 VALUES (1);
+    DELETE FROM p;
+    SELECT x FROM log ORDER BY rowid;
+}
+expect {
+    c3.a
+    c2.a
+    c1.b
+    c1.a
+}
+
+# A table that is dropped and created again is the newest table.
+@cross-check-integrity
+test fk-delete-actions-order-after-table-is-created-again {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE log(x);
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c1(a REFERENCES p(id) ON DELETE CASCADE);
+    CREATE TABLE c2(a REFERENCES p(id) ON DELETE CASCADE);
+    DROP TABLE c1;
+    CREATE TABLE c1(a REFERENCES p(id) ON DELETE CASCADE);
+    CREATE TRIGGER t1d AFTER DELETE ON c1 BEGIN INSERT INTO log VALUES ('c1'); END;
+    CREATE TRIGGER t2d AFTER DELETE ON c2 BEGIN INSERT INTO log VALUES ('c2'); END;
+    INSERT INTO p VALUES (1);
+    INSERT INTO c1 VALUES (1);
+    INSERT INTO c2 VALUES (1);
+    DELETE FROM p;
+    SELECT x FROM log ORDER BY rowid;
+}
+expect {
+    c1
+    c2
+}
+
+# ALTER TABLE keeps the place of the table. The key of the new column is the
+# last key of c1.
+@cross-check-integrity
+test fk-delete-actions-order-after-add-column-and-rename {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE log(x);
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u INT UNIQUE);
+    CREATE TABLE c1(a REFERENCES p(id) ON DELETE SET NULL);
+    CREATE TABLE c2(a REFERENCES p(id) ON DELETE SET NULL);
+    ALTER TABLE c1 ADD COLUMN z REFERENCES p(u) ON DELETE SET NULL;
+    ALTER TABLE c1 RENAME TO c9;
+    CREATE TRIGGER t1a AFTER UPDATE OF a ON c9 BEGIN INSERT INTO log VALUES ('c9.a'); END;
+    CREATE TRIGGER t1z AFTER UPDATE OF z ON c9 BEGIN INSERT INTO log VALUES ('c9.z'); END;
+    CREATE TRIGGER t2a AFTER UPDATE OF a ON c2 BEGIN INSERT INTO log VALUES ('c2.a'); END;
+    INSERT INTO p VALUES (1, 10);
+    INSERT INTO c9 VALUES (1, 10);
+    INSERT INTO c2 VALUES (1);
+    DELETE FROM p;
+    SELECT x FROM log ORDER BY rowid;
+}
+expect {
+    c2.a
+    c9.z
+    c9.a
+}
+
+# A key that is a table constraint comes after the keys of the columns.
+@cross-check-integrity
+test fk-delete-actions-order-of-column-and-table-constraints {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE log(x);
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u INT UNIQUE, v INT UNIQUE);
+    CREATE TABLE c(a REFERENCES p(id) ON DELETE SET NULL, b, d REFERENCES p(v) ON DELETE SET NULL, FOREIGN KEY(b) REFERENCES p(u) ON DELETE SET NULL);
+    CREATE TRIGGER ta AFTER UPDATE OF a ON c BEGIN INSERT INTO log VALUES ('a'); END;
+    CREATE TRIGGER tb AFTER UPDATE OF b ON c BEGIN INSERT INTO log VALUES ('b'); END;
+    CREATE TRIGGER td AFTER UPDATE OF d ON c BEGIN INSERT INTO log VALUES ('d'); END;
+    INSERT INTO p VALUES (1, 10, 20);
+    INSERT INTO c VALUES (1, 10, 20);
+    DELETE FROM p;
+    SELECT x FROM log ORDER BY rowid;
+}
+expect {
+    b
+    d
+    a
+}
+
+# The ON UPDATE actions run in the same order.
+@cross-check-integrity
+test fk-update-actions-run-newest-table-first {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE log(x);
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u INT UNIQUE);
+    CREATE TABLE c1(a REFERENCES p(u) ON UPDATE CASCADE);
+    CREATE TABLE c2(a REFERENCES p(u) ON UPDATE CASCADE);
+    CREATE TRIGGER t1 AFTER UPDATE ON c1 BEGIN INSERT INTO log VALUES ('c1'); END;
+    CREATE TRIGGER t2 AFTER UPDATE ON c2 BEGIN INSERT INTO log VALUES ('c2'); END;
+    INSERT INTO p VALUES (1, 10);
+    INSERT INTO c1 VALUES (10);
+    INSERT INTO c2 VALUES (10);
+    UPDATE p SET u = 11;
+    SELECT x FROM log ORDER BY rowid;
+}
+expect {
+    c2
+    c1
+}
+
+# GIVEN a child column with ON UPDATE RESTRICT declared before ON UPDATE CASCADE
+# WHEN UPDATE changes the parent key
+# THEN the CASCADE runs first, and RESTRICT finds no child row with the old key
+@cross-check-integrity
+test fk-update-restrict-declared-before-cascade {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(u INT UNIQUE);
+    CREATE TABLE c(x REFERENCES p(u) ON UPDATE RESTRICT REFERENCES p(u) ON UPDATE CASCADE);
+    INSERT INTO p VALUES (1);
+    INSERT INTO c VALUES (1);
+    UPDATE p SET u = 2;
+    SELECT x FROM c;
+}
+expect {
+    2
+}
+
+# GIVEN a child column with ON UPDATE CASCADE declared before ON UPDATE RESTRICT
+# WHEN UPDATE changes the parent key
+# THEN RESTRICT runs first, finds the child row, and fails
+@cross-check-integrity
+test fk-update-cascade-declared-before-restrict {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(u INT UNIQUE);
+    CREATE TABLE c(x REFERENCES p(u) ON UPDATE CASCADE REFERENCES p(u) ON UPDATE RESTRICT);
+    INSERT INTO p VALUES (1);
+    INSERT INTO c VALUES (1);
+    UPDATE p SET u = 2;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# GIVEN ON UPDATE RESTRICT and a later ON UPDATE SET NULL on one child column
+# WHEN UPDATE changes the parent key
+# THEN SET NULL clears the column first, and RESTRICT finds no child row
+@cross-check-integrity
+test fk-update-restrict-and-set-null-on-one-column {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(u INT UNIQUE);
+    CREATE TABLE c(x REFERENCES p(u) ON UPDATE RESTRICT REFERENCES p(u) ON UPDATE SET NULL);
+    INSERT INTO p VALUES (1);
+    INSERT INTO c VALUES (1);
+    UPDATE p SET u = 2;
+    SELECT x IS NULL FROM c;
+}
+expect {
+    1
+}
+
+# GIVEN a deferred ON UPDATE RESTRICT declared before ON UPDATE CASCADE
+# WHEN UPDATE changes the parent key in a transaction
+# THEN RESTRICT is checked at its turn, after the CASCADE, and COMMIT succeeds
+@cross-check-integrity
+test fk-update-deferred-restrict-declared-before-cascade {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(u INT UNIQUE);
+    CREATE TABLE c(x REFERENCES p(u) ON UPDATE RESTRICT DEFERRABLE INITIALLY DEFERRED REFERENCES p(u) ON UPDATE CASCADE);
+    INSERT INTO p VALUES (1);
+    INSERT INTO c VALUES (1);
+    BEGIN;
+    UPDATE p SET u = 2;
+    COMMIT;
+    SELECT x FROM c;
+}
+expect {
+    2
+}
+
+# GIVEN ON UPDATE RESTRICT in an older table and ON UPDATE CASCADE in a newer one
+# WHEN UPDATE changes the parent key
+# THEN the CASCADE of the newer table runs first, and RESTRICT still finds its own child row
+@cross-check-integrity
+test fk-update-restrict-in-older-table-than-cascade {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(u INT UNIQUE);
+    CREATE TABLE c1(x REFERENCES p(u) ON UPDATE RESTRICT);
+    CREATE TABLE c2(y REFERENCES p(u) ON UPDATE CASCADE);
+    INSERT INTO p VALUES (1);
+    INSERT INTO c1 VALUES (1);
+    INSERT INTO c2 VALUES (1);
+    UPDATE p SET u = 2;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# GIVEN a FOREIGN KEY table constraint with ON DELETE RESTRICT, and a CASCADE key that ADD COLUMN adds
+# WHEN DELETE removes the parent row, without a reopen of the schema
+# THEN the key of the new column comes before the table constraint, so RESTRICT applies first and fails
+@cross-check-integrity
+test fk-delete-order-after-add-column-to-table-with-table-constraint {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, x, FOREIGN KEY(x) REFERENCES p ON DELETE RESTRICT);
+    ALTER TABLE c ADD COLUMN y REFERENCES p ON DELETE CASCADE;
+    INSERT INTO p VALUES (1);
+    INSERT INTO c VALUES (1, 1, 1);
+    DELETE FROM p WHERE id = 1;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# GIVEN a FOREIGN KEY table constraint, and a column key that ADD COLUMN adds
+# WHEN PRAGMA foreign_key_list lists the keys of the table
+# THEN the table constraint has id 0, as when the schema is read from the stored SQL
+@cross-check-integrity
+test fk-list-after-add-column-to-table-with-table-constraint {
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE q(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, x, FOREIGN KEY(x) REFERENCES p);
+    ALTER TABLE c ADD COLUMN y REFERENCES q;
+    SELECT id, "table", "from" FROM pragma_foreign_key_list('c');
+}
+expect {
+    0|p|x
+    1|q|y
+}
+
+# GIVEN a parent key referenced only by ON UPDATE RESTRICT
+# WHEN UPDATE changes row 1 away and row 2 back to the old key in one statement
+# THEN RESTRICT fails on row 1 at once instead of waiting for row 2
+@cross-check-integrity
+test fk-update-restrict-only-fails-when-later-row-restores-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INT PRIMARY KEY);
+    CREATE TABLE c(a INT REFERENCES p(id) ON UPDATE RESTRICT);
+    INSERT INTO p VALUES (1), (2);
+    INSERT INTO c VALUES (1);
+    UPDATE p SET id = CASE id WHEN 1 THEN 5 WHEN 2 THEN 1 END;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# GIVEN a parent key referenced only by ON UPDATE RESTRICT
+# WHEN UPSERT DO UPDATE changes row 1 away and row 2 back to the old key in one statement
+# THEN RESTRICT fails on row 1 at once instead of waiting for row 2
+@cross-check-integrity
+test fk-upsert-restrict-only-fails-when-later-row-restores-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(k INT UNIQUE, id INT UNIQUE);
+    CREATE TABLE c(a INT REFERENCES p(id) ON UPDATE RESTRICT);
+    INSERT INTO p VALUES (10, 1), (20, 2);
+    INSERT INTO c VALUES (1);
+    INSERT INTO p VALUES (10, 5), (20, 1)
+        ON CONFLICT(k) DO UPDATE SET id = excluded.id;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# GIVEN a parent key referenced only by a deferred ON UPDATE RESTRICT key
+# WHEN UPDATE changes the parent key in a transaction
+# THEN RESTRICT fails at once instead of waiting for COMMIT
+@cross-check-integrity
+test fk-update-deferred-restrict-only-fails-at-once {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(a INT REFERENCES p(id) ON UPDATE RESTRICT DEFERRABLE INITIALLY DEFERRED);
+    INSERT INTO p VALUES (1);
+    INSERT INTO c VALUES (1);
+    BEGIN;
+    UPDATE p SET id = 2 WHERE id = 1;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# GIVEN a self-referencing table with ON UPDATE RESTRICT declared before ON UPDATE SET NULL
+# WHEN UPDATE changes both parent keys of the row referencing itself
+# THEN SET NULL runs first and clears the reference, so RESTRICT succeeds
+@cross-check-integrity
+test fk-update-self-ref-restrict-before-set-null-succeeds {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(
+        id INTEGER PRIMARY KEY,
+        u INT UNIQUE,
+        a INT,
+        FOREIGN KEY(a) REFERENCES t(id) ON UPDATE RESTRICT,
+        FOREIGN KEY(a) REFERENCES t(u) ON UPDATE SET NULL
+    );
+    INSERT INTO t VALUES (1, 1, 1);
+    UPDATE t SET id = 2, u = 2 WHERE id = 1;
+    SELECT id, u, a FROM t;
+}
+expect {
+    2|2|
+}
+
+# GIVEN a self-referencing table with ON UPDATE SET NULL declared before ON UPDATE RESTRICT
+# WHEN UPDATE changes both parent keys of the row referencing itself
+# THEN RESTRICT runs first and fails before SET NULL can clear the reference
+@cross-check-integrity
+test fk-update-self-ref-set-null-before-restrict-fails {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(
+        id INTEGER PRIMARY KEY,
+        u INT UNIQUE,
+        a INT,
+        FOREIGN KEY(a) REFERENCES t(u) ON UPDATE SET NULL,
+        FOREIGN KEY(a) REFERENCES t(id) ON UPDATE RESTRICT
+    );
+    INSERT INTO t VALUES (1, 1, 1);
+    UPDATE t SET id = 2, u = 2 WHERE id = 1;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
 # DROP COLUMN on child FK column should fail (FK column cannot be dropped)
 @cross-check-integrity
 test fk-drop-column-child-fk-fails {
@@ -4335,6 +5626,117 @@ test fk-deferred-null-parent-key-does-not-repay {
 expect error {
 }
 
+# A partial index on the child key has no entries for the child rows that fail
+# its WHERE clause. The parent-side checks must still find those child rows.
+@cross-check-integrity
+test fk-delete-parent-child-outside-partial-index {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t1(a INTEGER PRIMARY KEY);
+    CREATE TABLE t2(b REFERENCES t1(a), c);
+    CREATE INDEX i2 ON t2(b) WHERE c IS NULL;
+    INSERT INTO t1 VALUES(1);
+    INSERT INTO t2 VALUES(1, 'x');
+    DELETE FROM t1;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# The scan that replaces the partial index compares the values like SQLite:
+# with numeric affinity, so the TEXT value '1' matches the integer key 1.
+@cross-check-integrity
+test fk-delete-parent-text-child-outside-partial-index {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t1(a INTEGER PRIMARY KEY);
+    CREATE TABLE t2(b TEXT REFERENCES t1(a), c);
+    CREATE INDEX i2 ON t2(b) WHERE c IS NULL;
+    INSERT INTO t1 VALUES(1);
+    INSERT INTO t2 VALUES(1, 'x');
+    DELETE FROM t1;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-update-parent-key-child-outside-partial-index {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t1(a INTEGER PRIMARY KEY);
+    CREATE TABLE t2(b REFERENCES t1(a), c);
+    CREATE INDEX i2 ON t2(b) WHERE c IS NULL;
+    INSERT INTO t1 VALUES(1);
+    INSERT INTO t2 VALUES(1, 'x');
+    UPDATE t1 SET a = 2;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-deferred-insert-parent-repairs-child-outside-partial-index {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t1(a INTEGER PRIMARY KEY);
+    CREATE TABLE t2(b REFERENCES t1(a) DEFERRABLE INITIALLY DEFERRED, c);
+    CREATE INDEX i2 ON t2(b) WHERE c IS NULL;
+    BEGIN;
+    INSERT INTO t2 VALUES(1, 'x');
+    INSERT INTO t1 VALUES(1);
+    COMMIT;
+    SELECT a FROM t1;
+}
+expect {
+    1
+}
+
+@cross-check-integrity
+test fk-deferred-update-parent-key-repairs-child-outside-partial-index {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t1(a INTEGER PRIMARY KEY);
+    CREATE TABLE t2(b REFERENCES t1(a) DEFERRABLE INITIALLY DEFERRED, c);
+    CREATE INDEX i2 ON t2(b) WHERE c IS NULL;
+    INSERT INTO t1 VALUES(1);
+    BEGIN;
+    INSERT INTO t2 VALUES(2, 'x');
+    UPDATE t1 SET a = 2;
+    COMMIT;
+    SELECT a FROM t1;
+}
+expect {
+    2
+}
+
+# The scan uses the collation of the parent key, not the NOCASE collation of
+# the partial index, so the child value 'A' does not reference the key 'a'.
+@cross-check-integrity
+test fk-delete-parent-nocase-partial-index-uses-parent-collation {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t1(a TEXT PRIMARY KEY);
+    CREATE TABLE t2(b REFERENCES t1(a), c);
+    CREATE INDEX i2 ON t2(b COLLATE NOCASE) WHERE c IS NULL;
+    INSERT INTO t1 VALUES('a'), ('A');
+    INSERT INTO t2 VALUES('A', 'x');
+    DELETE FROM t1 WHERE a = 'a';
+    SELECT a FROM t1;
+}
+expect {
+    A
+}
+
+@cross-check-integrity
+test fk-deferred-insert-parent-nocase-partial-index-does-not-repair {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t1(a TEXT PRIMARY KEY);
+    CREATE TABLE t2(b REFERENCES t1(a) DEFERRABLE INITIALLY DEFERRED, c);
+    CREATE INDEX i2 ON t2(b COLLATE NOCASE) WHERE c IS NULL;
+    BEGIN;
+    INSERT INTO t2 VALUES('A', 'x');
+    INSERT INTO t1 VALUES('a');
+    COMMIT;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
 # UPDATE and UPSERT only emit parent-side foreign-key bytecode when the
 # statement can change the key that the children point at. These snapshots record
 # which statements get the OLD/NEW key probes and which get the CASCADE,
@@ -4400,4 +5802,1408 @@ snapshot fk-upsert-column-no-child-points-at {
 @skip-if mvcc "MVCC uses negative root page numbers, so the bytecode snapshot differs"
 snapshot fk-upsert-parent-key-with-cascade-child {
     INSERT INTO parent(id, k, v) VALUES (1, 10, 2) ON CONFLICT(id) DO UPDATE SET k = excluded.k;
+}
+
+test fk-delete-mixed-case-parent {
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE "Mixed Parent" (id INTEGER PRIMARY KEY);
+    CREATE TABLE child (parent_id INTEGER REFERENCES "Mixed Parent" (id) ON DELETE CASCADE);
+    INSERT INTO "Mixed Parent" VALUES (1), (2);
+    INSERT INTO child VALUES (1), (2);
+    DELETE FROM "Mixed Parent" WHERE id = 1;
+    SELECT parent_id FROM child;
+    DELETE FROM "Mixed Parent";
+    SELECT count(*) FROM child;
+}
+expect {
+    2
+    0
+}
+
+# A child key that is not an integer has no INTEGER PRIMARY KEY parent, so
+# deleting the child row removes the deferred violation.
+@cross-check-integrity
+test fk-deferred-delete-child-with-non-integer-key-of-rowid-parent {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(a REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED);
+    BEGIN;
+    INSERT INTO c VALUES('x'), (1.5);
+    DELETE FROM c;
+    COMMIT;
+    SELECT count(*) FROM c;
+}
+expect {
+    0
+}
+
+@cross-check-integrity
+test fk-deferred-repeated-child-column {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(x, y, PRIMARY KEY(x, y));
+    CREATE TABLE c(k INTEGER PRIMARY KEY, a, FOREIGN KEY(a, a) REFERENCES p(x, y) DEFERRABLE INITIALLY DEFERRED);
+    INSERT INTO p VALUES(2, 2);
+    BEGIN;
+    INSERT INTO c(k, a) VALUES(1, 1);
+    UPDATE c SET a=2;
+    INSERT INTO c(k, a) VALUES(2, 1);
+    INSERT OR REPLACE INTO c(k, a) VALUES(2, 2);
+    INSERT INTO c(k, a) VALUES(3, 1);
+    UPDATE OR REPLACE c SET k=3 WHERE k=2;
+    INSERT INTO c(k, a) VALUES(4, 1);
+    DELETE FROM c WHERE k=4;
+    COMMIT;
+    SELECT * FROM c;
+}
+expect {
+    1|2
+    3|2
+}
+
+test fk-deferred-upsert-rowid-alias-child-change-creates-violation {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id PRIMARY KEY);
+    CREATE TABLE c(k INTEGER PRIMARY KEY REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED, a UNIQUE);
+    INSERT INTO p VALUES(1);
+    INSERT INTO c(k, a) VALUES(1, 7);
+    BEGIN;
+    INSERT INTO c(k, a) VALUES(3, 7) ON CONFLICT DO UPDATE SET k=9;
+    COMMIT;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# A REPLACE delete runs ON DELETE CASCADE, and a trigger on the child table
+# inserts the replaced key again. The uniqueness checks must run again after
+# the delete, so the REPLACE fails instead of adding a duplicate key.
+test fk-replace-cascade-trigger-reinserts-unique-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p1(a, b UNIQUE);
+    CREATE TABLE c1(c, d REFERENCES p1(b) ON DELETE CASCADE);
+    CREATE TRIGGER tr6 AFTER DELETE ON c1 BEGIN
+      INSERT INTO p1 VALUES(4, 1);
+    END;
+    INSERT INTO p1 VALUES(1, 1);
+    INSERT INTO c1 VALUES(2, 1);
+    REPLACE INTO p1 VALUES(3, 1);
+}
+expect error {
+    UNIQUE constraint failed: p1.b
+}
+
+test fk-replace-cascade-set-null-trigger-reinserts-unique-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p1(a, b UNIQUE);
+    CREATE TABLE c1(c, d REFERENCES p1(b) ON DELETE SET NULL);
+    CREATE TRIGGER tr6 AFTER UPDATE ON c1 BEGIN
+      INSERT INTO p1 VALUES(4, 1);
+    END;
+    INSERT INTO p1 VALUES(1, 1);
+    INSERT INTO c1 VALUES(2, 1);
+    INSERT OR REPLACE INTO p1 SELECT 3, 1;
+}
+expect error {
+    UNIQUE constraint failed: p1.b
+}
+
+# The trigger takes the rowid that was chosen for the new row.
+test fk-replace-cascade-trigger-takes-new-rowid {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p1(a, b UNIQUE);
+    CREATE TABLE c1(c, d REFERENCES p1(b) ON DELETE CASCADE);
+    CREATE TRIGGER tr6 AFTER DELETE ON c1 BEGIN
+      INSERT INTO p1(rowid, a, b) VALUES(2, 4, 9);
+    END;
+    INSERT INTO p1 VALUES(1, 1);
+    INSERT INTO c1 VALUES(2, 1);
+    REPLACE INTO p1 VALUES(3, 1);
+}
+expect error {
+    UNIQUE constraint failed: p1.rowid
+}
+
+test fk-replace-cascade-trigger-reinserts-integer-primary-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p1(a INTEGER PRIMARY KEY, b);
+    CREATE TABLE c1(c, d REFERENCES p1(a) ON DELETE CASCADE);
+    CREATE TRIGGER tr6 AFTER DELETE ON c1 BEGIN
+      INSERT INTO p1 VALUES(5, 'trigger');
+    END;
+    INSERT INTO p1 VALUES(5, 'five');
+    INSERT INTO c1 VALUES(1, 5);
+    REPLACE INTO p1 VALUES(5, 'new');
+}
+expect error {
+    UNIQUE constraint failed: p1.a
+}
+
+# SQLite checks only the REPLACE constraints again, and leaves a duplicate
+# in the index of `a`.
+@skip-if sqlite "SQLite leaves a duplicate entry in the UNIQUE index of a"
+test fk-replace-cascade-trigger-reinserts-key-of-abort-index {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p1(a UNIQUE, b UNIQUE ON CONFLICT REPLACE);
+    CREATE TABLE c1(c, d REFERENCES p1(b) ON DELETE CASCADE);
+    CREATE TRIGGER tr6 AFTER DELETE ON c1 BEGIN
+      INSERT INTO p1 VALUES(7, 9);
+    END;
+    INSERT INTO p1 VALUES(1, 1);
+    INSERT INTO c1 VALUES(2, 1);
+    INSERT INTO p1 VALUES(7, 1);
+}
+expect error {
+    UNIQUE constraint failed: p1.a
+}
+
+# The rows the triggers insert do not conflict with the new rows, so the
+# REPLACE succeeds.
+test fk-replace-cascade-trigger-inserts-other-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p1(a, b UNIQUE);
+    CREATE TABLE c1(c, d REFERENCES p1(b) ON DELETE CASCADE);
+    CREATE INDEX p1a ON p1(a);
+    CREATE TRIGGER tr6 AFTER DELETE ON c1 BEGIN
+      INSERT INTO p1(rowid, a, b) VALUES(old.c * 100, old.c, old.c);
+    END;
+    INSERT INTO p1 VALUES(1, 1), (2, 2);
+    INSERT INTO c1 VALUES(7, 1), (8, 2);
+    REPLACE INTO p1 VALUES(3, 1), (4, 4), (5, 2);
+    SELECT rowid, a, b FROM p1 ORDER BY rowid;
+    SELECT count(*) FROM c1;
+    PRAGMA integrity_check;
+}
+expect {
+    3|3|1
+    700|7|7
+    701|4|4
+    702|5|2
+    800|8|8
+    0
+    ok
+}
+
+test fk-update-or-replace-cascade-trigger-reinserts-unique-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p1(a, b UNIQUE);
+    CREATE TABLE c1(c, d REFERENCES p1(b) ON DELETE CASCADE);
+    CREATE TRIGGER tr6 AFTER DELETE ON c1 BEGIN
+      INSERT INTO p1 VALUES(4, 1);
+    END;
+    INSERT INTO p1 VALUES(1, 1), (2, 2);
+    INSERT INTO c1 VALUES(2, 1);
+    UPDATE OR REPLACE p1 SET b=1 WHERE a=2;
+}
+expect error {
+    UNIQUE constraint failed: p1.b
+}
+
+test fk-update-or-replace-cascade-trigger-reinserts-integer-primary-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p1(a INTEGER PRIMARY KEY, b);
+    CREATE TABLE c1(c, d REFERENCES p1(a) ON DELETE CASCADE);
+    CREATE TRIGGER tr6 AFTER DELETE ON c1 BEGIN
+      INSERT INTO p1 VALUES(5, 'trigger');
+    END;
+    INSERT INTO p1 VALUES(2, 'two'), (5, 'five');
+    INSERT INTO c1 VALUES(1, 5);
+    UPDATE OR REPLACE p1 SET a=5 WHERE a=2;
+}
+expect error {
+    UNIQUE constraint failed: p1.a
+}
+
+test fk-update-or-replace-cascade-trigger-inserts-other-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p1(a, b UNIQUE);
+    CREATE TABLE c1(c, d REFERENCES p1(b) ON DELETE CASCADE);
+    CREATE TRIGGER tr6 AFTER DELETE ON c1 BEGIN
+      INSERT INTO p1 VALUES(old.c, old.c);
+    END;
+    INSERT INTO p1 VALUES(1, 1), (2, 2);
+    INSERT INTO c1 VALUES(7, 1);
+    UPDATE OR REPLACE p1 SET b=1 WHERE a=2;
+    SELECT rowid, a, b FROM p1 ORDER BY rowid;
+    PRAGMA integrity_check;
+}
+expect {
+    2|2|1
+    3|7|7
+    ok
+}
+
+# The cascade run by the REPLACE delete of row 1 also deletes row 2, the row
+# being updated. The UPDATE skips that row instead of writing it.
+test fk-update-or-replace-cascade-deletes-updated-row {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p1(id INTEGER PRIMARY KEY, b UNIQUE, par REFERENCES p1(id) ON DELETE CASCADE);
+    INSERT INTO p1 VALUES(1, 1, NULL), (2, 2, 1), (3, 3, NULL);
+    UPDATE OR REPLACE p1 SET b=1;
+    SELECT * FROM p1;
+    PRAGMA integrity_check;
+}
+expect {
+    3|1|
+    ok
+}
+
+test fk-update-or-replace-cascade-trigger-deletes-updated-row {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p1(id INTEGER PRIMARY KEY, b UNIQUE);
+    CREATE TABLE c1(x REFERENCES p1(b) ON DELETE CASCADE);
+    CREATE TRIGGER tr AFTER DELETE ON c1 BEGIN
+      DELETE FROM p1 WHERE id=2;
+    END;
+    INSERT INTO p1 VALUES(1, 1), (2, 2);
+    INSERT INTO c1 VALUES(1);
+    UPDATE OR REPLACE p1 SET b=1 WHERE id=2;
+    SELECT count(*) FROM p1;
+    SELECT count(*) FROM c1;
+    PRAGMA integrity_check;
+}
+expect {
+    0
+    0
+    ok
+}
+
+# With OR REPLACE in the statement, the new rowid is checked before the UNIQUE
+# index. The cascade from the delete for b inserts a row at the new rowid,
+# so the second check fails instead of deleting that row.
+test fk-update-or-replace-rowid-checked-before-unique-index {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p1(a INTEGER PRIMARY KEY, b UNIQUE);
+    CREATE TABLE c1(c, d REFERENCES p1(b) ON DELETE CASCADE);
+    CREATE TRIGGER tr6 AFTER DELETE ON c1 BEGIN
+      INSERT INTO p1 VALUES(7, 8);
+    END;
+    INSERT INTO p1 VALUES(1, 1), (2, 2);
+    INSERT INTO c1 VALUES(2, 1);
+    UPDATE OR REPLACE p1 SET a = 7, b = 1 WHERE a = 2;
+}
+expect error {
+    UNIQUE constraint failed: p1.a
+}
+
+# With REPLACE declared on the INTEGER PRIMARY KEY, the rowid is checked
+# after the UNIQUE index, so the IGNORE of b skips the row first.
+test update-table-replace-rowid-checked-after-ignore-index {
+    CREATE TABLE p1(a INTEGER PRIMARY KEY ON CONFLICT REPLACE, b UNIQUE ON CONFLICT IGNORE);
+    INSERT INTO p1 VALUES(1, 1), (2, 2), (3, 3);
+    UPDATE p1 SET a = 3, b = 1 WHERE a = 2;
+    SELECT a, b FROM p1 ORDER BY a;
+}
+expect {
+    1|1
+    2|2
+    3|3
+}
+
+# An INTEGER PRIMARY KEY is stored only as the rowid, with NULL in its record
+# slot. The last bytes of the page are the only cell: payload size, rowid 119
+# (0x77), header size, serial type 0 (NULL) for id, serial type 9 for v = 1.
+@backend cli
+@skip-if sqlite "the sqlite3 build used by the tests has no sqlite_dbpage"
+@skip-if mvcc "MVCC keeps the updated row out of the B-tree until a checkpoint"
+test fk-update-stores-rowid-alias-as-null {
+    CREATE TABLE solo(id INTEGER PRIMARY KEY, v INTEGER);
+    INSERT INTO solo VALUES(119, 0);
+    PRAGMA foreign_keys=ON;
+    UPDATE solo SET v = v + 1;
+    SELECT hex(substr(data, -6)) FROM sqlite_dbpage WHERE pgno = 2;
+}
+expect {
+    000377030009
+}
+
+@backend cli
+@skip-if sqlite "the sqlite3 build used by the tests has no sqlite_dbpage"
+@skip-if mvcc "MVCC keeps the updated row out of the B-tree until a checkpoint"
+test fk-update-parent-stores-rowid-alias-as-null {
+    CREATE TABLE p(id INTEGER PRIMARY KEY, v INTEGER);
+    CREATE TABLE c(x INTEGER REFERENCES p(id));
+    INSERT INTO p VALUES(119, 0);
+    INSERT INTO c VALUES(119);
+    PRAGMA foreign_keys=ON;
+    UPDATE p SET v = v + 1;
+    SELECT hex(substr(data, -6)) FROM sqlite_dbpage WHERE pgno = 2;
+}
+expect {
+    000377030009
+}
+
+@backend cli
+@skip-if sqlite "the sqlite3 build used by the tests has no sqlite_dbpage"
+@skip-if mvcc "MVCC keeps the updated row out of the B-tree until a checkpoint"
+test fk-update-child-stores-rowid-alias-as-null {
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, x INTEGER REFERENCES p(id));
+    INSERT INTO p VALUES(1), (2);
+    INSERT INTO c VALUES(119, 1);
+    PRAGMA foreign_keys=ON;
+    UPDATE c SET x = 2;
+    SELECT hex(substr(data, -6)) FROM sqlite_dbpage WHERE pgno = 3;
+}
+expect {
+    047703000102
+}
+
+# The foreign key checks read the key of an INTEGER PRIMARY KEY table from the
+# rowid, also when the UPDATE does not set it.
+test fk-update-rowid-key-not-set-is-checked {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, v INTEGER);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, x INTEGER REFERENCES p(id));
+    INSERT INTO p VALUES(1, 0);
+    INSERT INTO c VALUES(1, 1);
+    UPDATE p SET v = 5;
+    UPDATE c SET x = 1;
+    SELECT p.id, p.v, c.id, c.x FROM p, c;
+}
+expect {
+    1|5|1|1
+}
+
+test fk-update-child-without-parent-fails {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, v INTEGER);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, x INTEGER REFERENCES p(id));
+    INSERT INTO p VALUES(1, 0);
+    INSERT INTO c VALUES(1, 1);
+    UPDATE c SET x = 2;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# Deleting a parent counts one violation per child row found through the
+# child index, because deleting each child row removes one.
+test fk-deferred-delete-parent-counts-each-indexed-child {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, pid REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED);
+    CREATE INDEX c_pid ON c(pid);
+    INSERT INTO p VALUES(1);
+    INSERT INTO c VALUES(1, 1), (2, 1);
+    BEGIN;
+    INSERT INTO c VALUES(4, 5);
+    DELETE FROM p WHERE id=1;
+    DELETE FROM c WHERE pid=1;
+    COMMIT;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# A DEFERRABLE INITIALLY DEFERRED child key lets DROP TABLE remove the parent
+# until COMMIT, so recreating the parent in the same transaction commits.
+test fk-deferred-drop-parent-table-recreated-before-commit {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, pid REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED);
+    INSERT INTO p VALUES(1);
+    INSERT INTO c VALUES(1, 1);
+    BEGIN;
+    DROP TABLE p;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    INSERT INTO p VALUES(1);
+    COMMIT;
+    SELECT count(*) FROM p;
+    SELECT count(*) FROM c;
+}
+expect {
+    1
+    1
+}
+
+# ON DELETE RESTRICT fails at once even for a deferred key, so DROP TABLE of
+# the parent fails as DELETE does.
+test fk-deferred-restrict-drop-parent-table-fails {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(pid REFERENCES p(id) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED);
+    INSERT INTO p VALUES(1);
+    INSERT INTO c VALUES(1);
+    BEGIN;
+    DROP TABLE p;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# PRAGMA defer_foreign_keys defers RESTRICT too, so the parent can be dropped
+# and recreated before COMMIT.
+test fk-defer-pragma-restrict-drop-parent-table-recreated-before-commit {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(pid REFERENCES p(id) ON DELETE RESTRICT);
+    INSERT INTO p VALUES(1);
+    INSERT INTO c VALUES(1);
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    DROP TABLE p;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    INSERT INTO p VALUES(1);
+    COMMIT;
+    SELECT count(*) FROM c;
+}
+expect {
+    1
+}
+
+
+test fk-defer-pragma-default-and-boolean-values {
+    PRAGMA defer_foreign_keys;
+    PRAGMA defer_foreign_keys=ON;
+    PRAGMA defer_foreign_keys;
+    PRAGMA defer_foreign_keys=off;
+    PRAGMA defer_foreign_keys;
+    PRAGMA defer_foreign_keys=yes;
+    PRAGMA defer_foreign_keys;
+    PRAGMA defer_foreign_keys=0;
+    PRAGMA defer_foreign_keys;
+    PRAGMA defer_foreign_keys=1;
+    PRAGMA defer_foreign_keys;
+}
+expect {
+    0
+    1
+    0
+    1
+    0
+    1
+}
+
+# The pragma turns off when a transaction ends: COMMIT, ROLLBACK, or an
+# autocommit statement that reads the database file. `SELECT 1` does not.
+test fk-defer-pragma-resets-when-transaction-ends {
+    CREATE TABLE t(x);
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    PRAGMA defer_foreign_keys;
+    COMMIT;
+    PRAGMA defer_foreign_keys;
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    ROLLBACK;
+    PRAGMA defer_foreign_keys;
+    PRAGMA defer_foreign_keys=ON;
+    SELECT 1;
+    PRAGMA defer_foreign_keys;
+    SELECT count(*) FROM t;
+    PRAGMA defer_foreign_keys;
+}
+expect {
+    1
+    0
+    0
+    1
+    1
+    0
+    0
+}
+
+# Like SQLite, statements that read the database file without opening a
+# transaction also turn the pragma off. `EXPLAIN SELECT 1` does not.
+test fk-defer-pragma-resets-after-statements-without-transaction {
+    CREATE TABLE t(x);
+    PRAGMA defer_foreign_keys=ON;
+    PRAGMA journal_mode;
+    PRAGMA defer_foreign_keys;
+    SELECT 'a';
+    PRAGMA defer_foreign_keys=ON;
+    PRAGMA wal_checkpoint;
+    PRAGMA defer_foreign_keys;
+    SELECT 'b';
+    PRAGMA defer_foreign_keys=ON;
+    EXPLAIN SELECT 1;
+    PRAGMA defer_foreign_keys;
+    SELECT 'c';
+    EXPLAIN SELECT x FROM t;
+    PRAGMA defer_foreign_keys;
+}
+expect pattern {
+    (?s)^\w+\n0\na\n[-\d|]+\n0\nb\n.*\n1\nc\n.*\n0$
+}
+
+
+# Like SQLite, only a statement that reads a table, a virtual table or the
+# schema of an existing table or index turns the pragma off.
+test fk-defer-pragma-stays-on-after-select-without-from {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, x);
+    CREATE INDEX p_x ON p(x);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, pid REFERENCES p(id));
+    PRAGMA defer_foreign_keys=ON;
+    SELECT 1;
+    SELECT 2 + 1;
+    PRAGMA defer_foreign_keys;
+    BEGIN;
+    INSERT INTO c VALUES(1, 5);
+    INSERT INTO p VALUES(5, 0);
+    COMMIT;
+    SELECT count(*) FROM c;
+    PRAGMA defer_foreign_keys=ON;
+    PRAGMA foreign_key_list(c);
+    PRAGMA defer_foreign_keys;
+    PRAGMA defer_foreign_keys=ON;
+    PRAGMA index_info(p_x);
+    PRAGMA defer_foreign_keys;
+    PRAGMA defer_foreign_keys=ON;
+    SELECT count(*) FROM (SELECT * FROM p);
+    PRAGMA defer_foreign_keys;
+}
+expect {
+    1
+    3
+    1
+    1
+    0|0|p|pid|id|NO ACTION|NO ACTION|NONE
+    0
+    0|1|x
+    0
+    1
+    0
+}
+
+@cross-check-integrity
+test fk-defer-pragma-child-before-parent {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u UNIQUE);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, pid REFERENCES p(id));
+    CREATE TABLE cu(id INTEGER PRIMARY KEY, pu REFERENCES p(u));
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    INSERT INTO c VALUES(1, 1);
+    INSERT INTO cu VALUES(1, 'a'), (2, 'b');
+    INSERT INTO p VALUES(1, 'a'), (2, 'b');
+    COMMIT;
+    PRAGMA defer_foreign_keys;
+    SELECT * FROM c;
+    SELECT * FROM cu;
+}
+expect {
+    0
+    1|1
+    1|a
+    2|b
+}
+
+@cross-check-integrity
+test fk-defer-pragma-child-update-and-delete {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, pid REFERENCES p(id));
+    INSERT INTO p VALUES(1);
+    INSERT INTO c VALUES(1, 1), (2, 1);
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    UPDATE c SET pid=5 WHERE id=1;
+    INSERT INTO c VALUES(3, 6);
+    DELETE FROM c WHERE id=3;
+    INSERT INTO p VALUES(5);
+    COMMIT;
+    SELECT * FROM c;
+}
+expect {
+    1|5
+    2|1
+}
+
+# RESTRICT is deferred too.
+@cross-check-integrity
+test fk-defer-pragma-restrict-delete-and-update {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, pid REFERENCES p(id) ON DELETE RESTRICT ON UPDATE RESTRICT);
+    INSERT INTO p VALUES(1), (2);
+    INSERT INTO c VALUES(1, 1), (2, 2);
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    DELETE FROM p WHERE id=1;
+    INSERT INTO p VALUES(1);
+    UPDATE p SET id=20 WHERE id=2;
+    UPDATE c SET pid=20 WHERE id=2;
+    COMMIT;
+    SELECT * FROM c;
+}
+expect {
+    1|1
+    2|20
+}
+
+test fk-defer-pragma-commit-fails-with-violation {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, pid REFERENCES p(id));
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    INSERT INTO c VALUES(1, 5);
+    COMMIT;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+test fk-defer-pragma-autocommit-statement-fails-with-violation {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, pid REFERENCES p(id));
+    PRAGMA defer_foreign_keys=ON;
+    INSERT INTO c VALUES(1, 5);
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-defer-pragma-rollback-to-savepoint-removes-violation {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, pid REFERENCES p(id));
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    SAVEPOINT s;
+    INSERT INTO c VALUES(1, 5);
+    ROLLBACK TO s;
+    RELEASE s;
+    COMMIT;
+    SELECT count(*) FROM c;
+}
+expect {
+    0
+}
+
+# Like SQLite, turning the pragma off forgets every counted violation,
+# including those of DEFERRABLE INITIALLY DEFERRED keys.
+@cross-check-integrity
+test fk-defer-pragma-off-clears-violations {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, pid REFERENCES p(id));
+    CREATE TABLE cd(id INTEGER PRIMARY KEY, pid REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED);
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    INSERT INTO c VALUES(1, 5);
+    PRAGMA defer_foreign_keys=OFF;
+    COMMIT;
+    BEGIN;
+    INSERT INTO cd VALUES(1, 5);
+    PRAGMA defer_foreign_keys=OFF;
+    COMMIT;
+    SELECT count(*) FROM c;
+    SELECT count(*) FROM cd;
+}
+expect {
+    1
+    1
+}
+
+test fk-defer-pragma-drop-parent-table {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, pid REFERENCES p(id));
+    INSERT INTO p VALUES(1);
+    INSERT INTO c VALUES(1, 1);
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    DROP TABLE p;
+    ROLLBACK;
+    SELECT count(*) FROM p;
+    PRAGMA defer_foreign_keys;
+}
+expect {
+    1
+    0
+}
+
+# Dropping a child table removes the violations counted for its rows, as
+# SQLite's DROP TABLE deletes the rows first (fkey6-2.4 and fkey6-2.6).
+test fk-defer-pragma-drop-child-table-removes-violations {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(pid REFERENCES p(id));
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    INSERT INTO c VALUES(5);
+    DROP TABLE c;
+    COMMIT;
+    SELECT count(*) FROM sqlite_schema WHERE name='c';
+}
+expect {
+    0
+}
+
+test fk-deferred-drop-child-table-removes-violations {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(a, b, UNIQUE(a, b));
+    CREATE TABLE c(x, y, FOREIGN KEY(x, y) REFERENCES p(a, b) DEFERRABLE INITIALLY DEFERRED);
+    BEGIN;
+    INSERT INTO p VALUES(1, 1);
+    INSERT INTO c VALUES(1, 1), (2, 2), (3, 3);
+    DROP TABLE c;
+    COMMIT;
+    SELECT count(*) FROM sqlite_schema WHERE name='c';
+}
+expect {
+    0
+}
+
+# After the parent table is dropped, each child row with a non-NULL key is an
+# orphan, so dropping the child table removes one violation for each of them.
+test fk-deferred-drop-parent-then-child-table {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(pid REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED);
+    INSERT INTO p VALUES(1);
+    INSERT INTO c VALUES(1), (1), (NULL);
+    BEGIN;
+    DROP TABLE p;
+    DROP TABLE c;
+    COMMIT;
+    SELECT count(*) FROM sqlite_schema;
+}
+expect {
+    0
+}
+
+# DROP TABLE ignores a key whose parent is missing or has no UNIQUE index on
+# the parent columns, as SQLite does.
+test fk-deferred-drop-child-table-parent-mismatch {
+    CREATE TABLE p(x);
+    CREATE TABLE c1(y REFERENCES p(x) DEFERRABLE INITIALLY DEFERRED);
+    CREATE TABLE c2(y REFERENCES nosuchtable DEFERRABLE INITIALLY DEFERRED);
+    INSERT INTO c1 VALUES(1);
+    INSERT INTO c2 VALUES(1);
+    PRAGMA foreign_keys=ON;
+    DROP TABLE c1;
+    DROP TABLE c2;
+    SELECT name FROM sqlite_schema;
+}
+expect {
+    p
+}
+
+# The rows of a table that references itself go away together with the rows
+# they reference, so DROP TABLE leaves no violation for them.
+test fk-defer-pragma-drop-self-referencing-table {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE cat(id INTEGER PRIMARY KEY, parent REFERENCES cat(id));
+    INSERT INTO cat VALUES(1, NULL), (2, 1);
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    DROP TABLE cat;
+    COMMIT;
+    SELECT count(*) FROM sqlite_schema;
+}
+expect {
+    0
+}
+
+test fk-defer-pragma-drop-self-referencing-table-with-orphan {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE cat(id INTEGER PRIMARY KEY, parent REFERENCES cat(id));
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    INSERT INTO cat VALUES(1, NULL), (2, 99);
+    DROP TABLE cat;
+    COMMIT;
+    SELECT count(*) FROM sqlite_schema;
+}
+expect {
+    0
+}
+
+test fk-deferred-drop-self-referencing-table {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE cat(id INTEGER PRIMARY KEY, parent REFERENCES cat(id) DEFERRABLE INITIALLY DEFERRED);
+    INSERT INTO cat VALUES(1, 2), (2, 1);
+    DROP TABLE cat;
+    SELECT count(*) FROM sqlite_schema;
+}
+expect {
+    0
+}
+
+test fk-immediate-drop-self-referencing-table {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE cat(id INTEGER PRIMARY KEY, parent REFERENCES cat(id));
+    INSERT INTO cat VALUES(1, NULL), (2, 1);
+    DROP TABLE cat;
+    SELECT count(*) FROM sqlite_schema;
+}
+expect {
+    0
+}
+
+# DROP TABLE deletes the rows in rowid order. With ON DELETE RESTRICT it fails
+# when a row is deleted before a row that references it.
+test fk-restrict-drop-self-referencing-table-later-child {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE cat(id INTEGER PRIMARY KEY, parent REFERENCES cat(id) ON DELETE RESTRICT);
+    INSERT INTO cat VALUES(1, NULL), (2, 1);
+    DROP TABLE cat;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+test fk-restrict-drop-self-referencing-table-earlier-child {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE cat(id INTEGER PRIMARY KEY, k UNIQUE, parent REFERENCES cat(k) ON DELETE RESTRICT);
+    INSERT INTO cat VALUES(1, 10, 20), (2, 20, NULL), (3, 30, 30);
+    DROP TABLE cat;
+    SELECT count(*) FROM sqlite_schema;
+}
+expect {
+    0
+}
+
+test fk-restrict-deferred-drop-self-referencing-table-later-child {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE cat(id INTEGER PRIMARY KEY, parent REFERENCES cat(id) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED);
+    INSERT INTO cat VALUES(1, NULL), (2, 1);
+    DROP TABLE cat;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+test fk-defer-pragma-restrict-drop-self-referencing-table {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE cat(id INTEGER PRIMARY KEY, parent REFERENCES cat(id) ON DELETE RESTRICT);
+    INSERT INTO cat VALUES(1, NULL), (2, 1);
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    DROP TABLE cat;
+    COMMIT;
+    SELECT count(*) FROM sqlite_schema;
+}
+expect {
+    0
+}
+
+# The violations counted for the rows of another child table remain.
+test fk-deferred-drop-child-table-keeps-other-violations {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c1(pid REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED);
+    CREATE TABLE c2(pid REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED);
+    BEGIN;
+    INSERT INTO c1 VALUES(5);
+    INSERT INTO c2 VALUES(6);
+    DROP TABLE c1;
+    COMMIT;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# ROLLBACK TO restores the child table and the violations of its rows.
+test fk-deferred-drop-child-table-rollback-to-savepoint {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(pid REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED);
+    BEGIN;
+    INSERT INTO c VALUES(5);
+    SAVEPOINT s;
+    DROP TABLE c;
+    ROLLBACK TO s;
+    COMMIT;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+
+# A CASCADE, SET NULL or SET DEFAULT action removes one counted violation for
+# each child row it changes, so the parent change must count those rows first.
+@cross-check-integrity
+test fk-defer-pragma-actions-commit {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u UNIQUE);
+    CREATE TABLE cc(id INTEGER PRIMARY KEY, pu REFERENCES p(u) ON DELETE CASCADE ON UPDATE CASCADE);
+    CREATE TABLE cn(id INTEGER PRIMARY KEY, pu REFERENCES p(u) ON DELETE SET NULL);
+    CREATE TABLE cd(id INTEGER PRIMARY KEY, pu DEFAULT 3 REFERENCES p(u) ON DELETE SET DEFAULT);
+    INSERT INTO p VALUES(1, 1), (2, 2), (3, 3);
+    INSERT INTO cc VALUES(1, 1), (2, 1), (3, 2);
+    INSERT INTO cn VALUES(1, 1), (2, 1);
+    INSERT INTO cd VALUES(1, 1), (2, 1);
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    UPDATE p SET u=20 WHERE id=2;
+    DELETE FROM p WHERE id=1;
+    COMMIT;
+    SELECT * FROM cc;
+    SELECT * FROM cn;
+    SELECT * FROM cd;
+}
+expect {
+    3|20
+    1|
+    2|
+    1|3
+    2|3
+}
+
+test fk-defer-pragma-cascade-delete-keeps-earlier-violation {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u UNIQUE);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, pu REFERENCES p(u) ON DELETE CASCADE);
+    INSERT INTO p VALUES(1, 1), (2, 2);
+    INSERT INTO c VALUES(1, 1);
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    INSERT INTO c VALUES(4, 5);
+    DELETE FROM p WHERE id=1;
+    COMMIT;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+test fk-defer-pragma-set-null-delete-keeps-earlier-violation {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, pid REFERENCES p(id) ON DELETE SET NULL);
+    CREATE INDEX c_pid ON c(pid);
+    INSERT INTO p VALUES(1);
+    INSERT INTO c VALUES(1, 1), (2, 1);
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    INSERT INTO c VALUES(4, 5);
+    DELETE FROM p WHERE id=1;
+    COMMIT;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+test fk-defer-pragma-cascade-update-keeps-earlier-violation {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u UNIQUE);
+    CREATE TABLE c(id INTEGER PRIMARY KEY, pu REFERENCES p(u) ON UPDATE CASCADE);
+    INSERT INTO p VALUES(1, 1);
+    INSERT INTO c VALUES(1, 1);
+    BEGIN;
+    PRAGMA defer_foreign_keys=ON;
+    INSERT INTO c VALUES(4, 5);
+    UPDATE p SET u=7 WHERE id=1;
+    COMMIT;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# DROP COLUMN drops a REFERENCES clause of the column with the column.
+test fk-drop-column-drops-its-references-clause {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(a PRIMARY KEY);
+    CREATE TABLE c(a REFERENCES p(a), b);
+    ALTER TABLE c DROP COLUMN a;
+    INSERT INTO c VALUES(5);
+    SELECT b FROM c;
+    PRAGMA foreign_key_list(c);
+}
+expect {
+    5
+}
+
+test fk-drop-column-drops-its-references-clause-in-other-case {
+    CREATE TABLE p(a PRIMARY KEY);
+    CREATE TABLE c(A REFERENCES p(a), b);
+    ALTER TABLE c DROP COLUMN a;
+    PRAGMA foreign_keys=ON;
+    INSERT INTO c VALUES(6);
+    SELECT b FROM c;
+    PRAGMA foreign_key_list(c);
+}
+expect {
+    6
+}
+
+test fk-drop-column-keeps-references-clause-of-other-column {
+    CREATE TABLE p(a PRIMARY KEY);
+    CREATE TABLE c(a REFERENCES p(a), b CONSTRAINT fk_b REFERENCES p(a) ON DELETE CASCADE, x);
+    ALTER TABLE c DROP COLUMN a;
+    SELECT sql LIKE '%(b CONSTRAINT fk_b REFERENCES p(a) ON DELETE CASCADE, x)' FROM sqlite_schema WHERE name = 'c';
+}
+expect {
+    1
+}
+
+test fk-drop-column-refuses-table-constraint {
+    CREATE TABLE p(a PRIMARY KEY);
+    CREATE TABLE c(a, b, FOREIGN KEY(a) REFERENCES p(a));
+    ALTER TABLE c DROP COLUMN A;
+}
+expect error {
+    error in table c after drop column: unknown column "a" in foreign key definition
+}
+
+test fk-drop-column-error-spells-column-as-foreign-key-does {
+    CREATE TABLE p(a PRIMARY KEY);
+    CREATE TABLE c(x, Ab, FOREIGN KEY(aB) REFERENCES p(a));
+    ALTER TABLE c DROP COLUMN AB;
+}
+expect error {
+    (?-i)error in table c after drop column: unknown column "aB" in foreign key definition
+}
+
+test fk-alter-table-keeps-foreign-key-spelling-in-stored-sql {
+    CREATE TABLE p(a PRIMARY KEY);
+    CREATE TABLE c(x, Ab, FOREIGN KEY(aB) REFERENCES p(a));
+    ALTER TABLE c ADD COLUMN z;
+    SELECT instr(sql, 'FOREIGN KEY(aB)') > 0 OR instr(sql, 'FOREIGN KEY (aB)') > 0 FROM sqlite_schema WHERE name = 'c';
+}
+expect {
+    1
+}
+
+test fk-pragma-foreign-key-list-spells-child-column-as-defined {
+    CREATE TABLE p(a PRIMARY KEY);
+    CREATE TABLE c(x, Ab, FOREIGN KEY(aB) REFERENCES p(a));
+    SELECT "from" FROM pragma_foreign_key_list('c');
+}
+expect {
+    Ab
+}
+
+test fk-drop-column-keeps-named-table-constraint {
+    CREATE TABLE p(a PRIMARY KEY);
+    CREATE TABLE c(a, b, CONSTRAINT fk_a FOREIGN KEY(a) REFERENCES p(a));
+    ALTER TABLE c DROP COLUMN b;
+    SELECT sql LIKE '%CONSTRAINT%fk_a%FOREIGN KEY%REFERENCES p(a))' FROM sqlite_schema WHERE name = 'c';
+}
+expect {
+    1
+}
+
+# A later row of the same UPDATE takes the parent key that an earlier row
+# moved away from, so no child row is left without a parent.
+@cross-check-integrity
+test fk-update-swaps-referenced-rowid {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(pid REFERENCES p(id));
+    INSERT INTO p VALUES (1), (7);
+    INSERT INTO c VALUES (1);
+    UPDATE p SET id = CASE id WHEN 1 THEN 5 ELSE 1 END;
+    SELECT * FROM p ORDER BY id;
+}
+expect {
+    1
+    5
+}
+
+@cross-check-integrity
+test fk-update-swaps-referenced-unique-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u INT UNIQUE);
+    CREATE TABLE c(pu REFERENCES p(u));
+    INSERT INTO p VALUES (1, 10), (2, 20);
+    INSERT INTO c VALUES (10);
+    UPDATE p SET u = CASE u WHEN 10 THEN 30 ELSE 10 END;
+    SELECT * FROM p ORDER BY id;
+}
+expect {
+    1|30
+    2|10
+}
+
+@cross-check-integrity
+test fk-update-or-replace-swaps-referenced-rowid {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(pid REFERENCES p(id));
+    INSERT INTO p VALUES (1), (7);
+    INSERT INTO c VALUES (1);
+    UPDATE OR REPLACE p SET id = CASE id WHEN 1 THEN 5 ELSE 1 END;
+    SELECT * FROM p ORDER BY id;
+}
+expect {
+    1
+    5
+}
+
+# No row takes the key that the UPDATE moved away from.
+test fk-update-moves-referenced-key-away {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(pid REFERENCES p(id));
+    INSERT INTO p VALUES (1), (7);
+    INSERT INTO c VALUES (1);
+    UPDATE p SET id = id + 100;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# The row takes the key of the row that REPLACE deletes, which repairs the
+# child row of that key. The child row of the key that it moved away from
+# stays without a parent.
+test fk-update-or-replace-leaves-child-of-old-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE p(id INTEGER PRIMARY KEY, u INT UNIQUE);
+    CREATE TABLE c(pu REFERENCES p(u));
+    INSERT INTO p VALUES (1, 10), (2, 20);
+    INSERT INTO c VALUES (20), (10);
+    UPDATE OR REPLACE p SET u = 20 WHERE id = 1;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# A row that was missing its parent before the statement (written with foreign
+# keys off) must not cancel a violation that the same row causes. Like SQLite,
+# a row cancels the violations of its old keys before it counts new ones.
+@cross-check-integrity
+test fk-update-of-orphan-row-checks-new-key {
+    CREATE TABLE p1(id INTEGER PRIMARY KEY);
+    CREATE TABLE p2(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(a REFERENCES p1(id), b REFERENCES p2(id));
+    INSERT INTO p1 VALUES (1);
+    INSERT INTO p2 VALUES (1);
+    INSERT INTO c VALUES (1, 99);
+    PRAGMA foreign_keys=ON;
+    UPDATE c SET a = 999, b = 1;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-upsert-of-orphan-row-checks-new-key {
+    CREATE TABLE p1(id INTEGER PRIMARY KEY);
+    CREATE TABLE p2(id INTEGER PRIMARY KEY);
+    CREATE TABLE c(k INTEGER PRIMARY KEY, a REFERENCES p1(id), b REFERENCES p2(id));
+    INSERT INTO p1 VALUES (1);
+    INSERT INTO p2 VALUES (1);
+    INSERT INTO c VALUES (1, 1, 99);
+    PRAGMA foreign_keys=ON;
+    INSERT INTO c VALUES (1, 0, 0) ON CONFLICT(k) DO UPDATE SET a = 999, b = 1;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-delete-of-orphan-row-checks-its-children {
+    CREATE TABLE t(id INTEGER PRIMARY KEY, parent INTEGER REFERENCES t(id));
+    INSERT INTO t VALUES (5, 99), (6, 5);
+    PRAGMA foreign_keys=ON;
+    DELETE FROM t WHERE id = 5;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# Row 4 moves its key away from row 22, which references it.
+@cross-check-integrity
+test fk-update-of-orphan-row-checks-its-children {
+    CREATE TABLE t(id INTEGER PRIMARY KEY, parent INTEGER REFERENCES t(id));
+    INSERT INTO t VALUES (22, 4), (4, 2);
+    PRAGMA foreign_keys=ON;
+    UPDATE t SET id = id + 10, parent = parent + 10;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# REPLACE deletes row 5, which row 6 references.
+@cross-check-integrity
+test fk-insert-or-replace-of-orphan-row-checks-its-children {
+    CREATE TABLE t(id INTEGER PRIMARY KEY, u INT UNIQUE, parent INT REFERENCES t(id));
+    INSERT INTO t VALUES (5, 1, 99), (6, 2, 5);
+    PRAGMA foreign_keys=ON;
+    INSERT OR REPLACE INTO t VALUES (7, 1, NULL);
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-update-or-replace-of-orphan-row-checks-its-children {
+    CREATE TABLE t(id INTEGER PRIMARY KEY, u INT UNIQUE, parent INT REFERENCES t(id));
+    INSERT INTO t VALUES (5, 1, 99), (6, 2, 5), (8, 3, NULL);
+    PRAGMA foreign_keys=ON;
+    UPDATE OR REPLACE t SET u = 1 WHERE id = 8;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# An UPDATE checks the foreign keys before it rewrites the row, so a lookup
+# can still find the OLD parent key of the row itself. SQLite deletes the OLD
+# row first. Row 4 becomes (3,4): its NEW child key 4 is its own OLD key,
+# which no row has after the UPDATE.
+@cross-check-integrity
+test fk-self-reference-update-child-key-to-own-old-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, par REFERENCES t);
+    INSERT INTO t VALUES (1, NULL), (3, 1), (4, 3);
+    UPDATE t SET id = id - 1, par = par + 1 WHERE id >= 3;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-self-reference-unique-key-update-child-key-to-own-old-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(k INT UNIQUE, par REFERENCES t(k));
+    INSERT INTO t VALUES (1, NULL), (3, 1), (4, 3);
+    UPDATE t SET k = k - 1, par = par + 1 WHERE k >= 3;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-self-reference-composite-key-update-child-key-to-own-old-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(a INT, b INT, pa INT, pb INT, UNIQUE(a, b), FOREIGN KEY(pa, pb) REFERENCES t(a, b));
+    INSERT INTO t VALUES (1, 1, NULL, NULL), (3, 3, 1, 1), (4, 4, 3, 3);
+    UPDATE t SET a = a - 1, b = b - 1, pa = pa + 1, pb = pb + 1 WHERE a >= 3;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-self-reference-deferred-update-child-key-to-own-old-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, par REFERENCES t DEFERRABLE INITIALLY DEFERRED);
+    INSERT INTO t VALUES (1, NULL), (3, 1), (4, 3);
+    BEGIN;
+    UPDATE t SET id = id - 1, par = par + 1 WHERE id >= 3;
+    COMMIT;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-self-reference-upsert-child-key-to-own-old-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, par REFERENCES t);
+    INSERT INTO t VALUES (1, NULL), (4, 1);
+    INSERT INTO t VALUES (4, NULL) ON CONFLICT(id) DO UPDATE SET id = 3, par = 4;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# The UPDATE assigns the child key, but the value does not change, so the row
+# still references the key that it moves away from.
+@cross-check-integrity
+test fk-self-reference-update-assigns-same-child-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, par REFERENCES t);
+    INSERT INTO t VALUES (2, 2);
+    UPDATE t SET id = 1, par = par;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# ON UPDATE RESTRICT fails the statement at once, also for a deferred foreign
+# key, so the second UPDATE cannot repair the row before COMMIT.
+@cross-check-integrity
+test fk-self-reference-deferred-on-update-restrict-fails-at-once {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, par REFERENCES t ON UPDATE RESTRICT DEFERRABLE INITIALLY DEFERRED);
+    INSERT INTO t VALUES (2, 2);
+    BEGIN;
+    UPDATE t SET id = 1, par = par;
+    UPDATE t SET par = 1;
+    COMMIT;
+    SELECT * FROM t;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+@cross-check-integrity
+test fk-self-reference-unique-key-deferred-on-update-restrict-fails-at-once {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(k INT UNIQUE, par REFERENCES t(k) ON UPDATE RESTRICT DEFERRABLE INITIALLY DEFERRED);
+    INSERT INTO t VALUES (2, 2);
+    BEGIN;
+    UPDATE t SET k = 1;
+    UPDATE t SET par = 1;
+    COMMIT;
+    SELECT * FROM t;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# An ON UPDATE action rewrites the child key that references the OLD parent
+# key of its own row, so the row can reference that key.
+@cross-check-integrity
+test fk-self-reference-on-update-cascade-child-key-to-own-old-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(k INT UNIQUE, par INT REFERENCES t(k) ON UPDATE CASCADE);
+    INSERT INTO t VALUES (1, NULL);
+    UPDATE t SET k = 6, par = 1;
+    SELECT * FROM t;
+}
+expect {
+    6|6
+}
+
+@cross-check-integrity
+test fk-self-reference-on-update-set-null-moves-own-key {
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, par REFERENCES t ON UPDATE SET NULL);
+    INSERT INTO t VALUES (1, 1);
+    UPDATE t SET id = id + 4;
+    SELECT id, par IS NULL FROM t;
+}
+expect {
+    5|1
+}
+
+# Like SQLite, once an UPDATE changes a key of a table, it checks every
+# foreign key that references the table itself, also one whose columns it
+# does not change. A row that was missing its parent before the statement
+# (written with foreign keys off) then fails the statement.
+@cross-check-integrity
+test fk-self-reference-update-parent-key-of-row-missing-its-parent {
+    CREATE TABLE t(id INTEGER PRIMARY KEY, par REFERENCES t);
+    INSERT INTO t VALUES (5, 9);
+    PRAGMA foreign_keys=ON;
+    UPDATE t SET id = 6;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# Row 2's old p = 7 has no parent, which cancels the violation of row 1's new
+# p = 8. Row 2's q = 9, which the UPDATE does not change, has no parent
+# either and is counted.
+@cross-check-integrity
+test fk-update-checks-unchanged-self-reference-of-row-missing-its-parent {
+    CREATE TABLE t(id INTEGER PRIMARY KEY, u INT UNIQUE, p INT REFERENCES t(id), q INT REFERENCES t(u));
+    INSERT INTO t VALUES (1, NULL, NULL, NULL), (2, NULL, 7, 9);
+    PRAGMA foreign_keys=ON;
+    UPDATE t SET p = CASE id WHEN 1 THEN 8 ELSE 1 END;
+}
+expect error {
+    FOREIGN KEY constraint failed
+}
+
+# Row (1,9) becomes (2,9), which leaves (3,1) without a parent. REPLACE then
+# deletes (2,9), whose parent was missing before the statement. That delete
+# must not cancel the violation of (3,1).
+@cross-check-integrity
+test fk-self-reference-update-or-replace-deletes-row-missing-its-parent {
+    CREATE TABLE t(id INT PRIMARY KEY, p INT REFERENCES t(id));
+    INSERT INTO t VALUES (1, 9), (3, 1);
+    PRAGMA foreign_keys=ON;
+    UPDATE OR REPLACE t SET id = 2;
+}
+expect error {
+    FOREIGN KEY constraint failed
 }

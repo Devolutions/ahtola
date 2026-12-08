@@ -6,7 +6,7 @@ Companion to [`wal-interoperability-contract.md`](wal-interoperability-contract.
 ## Upstream reference
 
 Behavioral baseline: Turso **v0.7.2** (`046e9cbf6`). The read-only submodule
-now pins **v0.8.1** (`8549c1659`); retrieve the original baseline with
+now pins **v0.9.0-pre.9** (`9a5eaeed26`); retrieve the original baseline with
 `git -C turso-src show v0.7.2:<path>`.
 
 **v0.8.x status** (2026-10-02 audit; see `turso-remaining-gap-plan.md`):

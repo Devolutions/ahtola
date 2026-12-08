@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using Ahtola.Core;
@@ -15,6 +16,7 @@ internal sealed class SqlParser
     private readonly Dictionary<string, int> _namedParameterIndices = new(StringComparer.Ordinal);
     private readonly SqlSourceSpans? _spans;
     private int _maximumParameterIndex;
+    private int _queryNestingDepth;
     private bool _inTriggerBody;
     private IReadOnlyList<SqlToken>? _pendingUpdateOfTokens;
     /// <summary>CTE names in scope for the statement body being parsed (WITH clause).</summary>
@@ -348,6 +350,8 @@ internal sealed class SqlParser
             return new PragmaDeferForeignKeysStatement(ParseOptionalPragmaBoolean(name), schema);
         if (name.Equals("recursive_triggers", StringComparison.OrdinalIgnoreCase))
             return new PragmaRecursiveTriggersStatement(ParseOptionalPragmaBoolean(name), schema);
+        if (name.Equals("automatic_index", StringComparison.OrdinalIgnoreCase))
+            return new PragmaAutomaticIndexStatement(ParseOptionalPragmaBoolean(name), schema);
         if (name.Equals("capture_data_changes_conn", StringComparison.OrdinalIgnoreCase)
             || name.Equals("unstable_capture_data_changes_conn", StringComparison.OrdinalIgnoreCase))
         {
@@ -450,6 +454,11 @@ internal sealed class SqlParser
                 throw Error("list_types cannot be set");
 
             return new PragmaListTypesStatement(schema);
+        }
+        if (name.Equals("collation_list", StringComparison.OrdinalIgnoreCase))
+        {
+            RequireReadOnlyPragma(name);
+            return new PragmaCollationListStatement(schema);
         }
         if (name.Equals("function_list", StringComparison.OrdinalIgnoreCase))
         {
@@ -2415,13 +2424,44 @@ internal sealed class SqlParser
         return projections;
     }
 
-    private QueryStatement ParseQuery()
-    {
-        if (ConsumeKeyword("WITH"))
-            return ParseWithSelect();
+    /// <summary>
+    /// Turso's MAX_QUERY_DEPTH (turso-src v0.9 parser): at most 500 queries or parenthesized FROM
+    /// terms nested inside the statement's own query. Sibling subqueries do not add depth.
+    /// </summary>
+    internal const int MaximumQueryNestingDepth = 500;
 
-        return ParseQuery(ParseQueryTerm());
+    private QueryStatement ParseQuery()
+        => ParseNested(static parser =>
+        {
+            if (parser.ConsumeKeyword("WITH"))
+                return parser.ParseWithSelect();
+
+            return parser.ParseQuery(parser.ParseQueryTerm());
+        });
+
+    /// <summary>
+    /// Parses one nested query level. The statement's own query is level zero, so 500 nested
+    /// levels parse and the 501st fails as in Turso. Running out of stack first fails the
+    /// same way instead of overflowing it.
+    /// </summary>
+    private T ParseNested<T>(Func<SqlParser, T> parse)
+    {
+        if (_queryNestingDepth > MaximumQueryNestingDepth || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            throw new EmbeddedSqlException(QueryNestedTooDeeplyMessage);
+
+        _queryNestingDepth++;
+        try
+        {
+            return parse(this);
+        }
+        finally
+        {
+            _queryNestingDepth--;
+        }
     }
+
+    internal static readonly string QueryNestedTooDeeplyMessage =
+        $"Query is nested too deeply (maximum depth {MaximumQueryNestingDepth})";
 
     private QueryStatement ParseQuery(QueryStatement firstTerm)
     {
@@ -2645,8 +2685,29 @@ internal sealed class SqlParser
     private SelectStatement ParseSelectCore()
     {
         var distinct = ConsumeKeyword("DISTINCT");
+        List<OrderByTerm>? distinctOn = null;
         if (!distinct)
+        {
             ConsumeKeyword("ALL");
+        }
+        else if (ConsumeKeyword("ON"))
+        {
+            // SELECT DISTINCT ON (expr, ...): Turso's extension (turso-src parser,
+            // ast::SelectDistinctness::DistinctOn). It is not a plain DISTINCT. A key is bound
+            // like an ORDER BY term, so an integer literal names a select-list position.
+            Expect(TokenKind.LeftParen);
+            distinctOn = [];
+            do
+            {
+                var keyOffset = _lexer.Current.Offset;
+                var key = ParseExpression();
+                var ordinal = TryParseOrderByOrdinal(
+                    _sql.AsSpan(keyOffset, _lexer.Current.Offset - keyOffset));
+                distinctOn.Add(new OrderByTerm(key, Descending: false, NullPlacement.Default, ordinal));
+            }
+            while (Consume(TokenKind.Comma));
+            Expect(TokenKind.RightParen);
+        }
 
         var projections = new List<Projection> { ParseProjection() };
         while (Consume(TokenKind.Comma))
@@ -2676,7 +2737,7 @@ internal sealed class SqlParser
             having = ParseExpression();
 
         var namedWindows = ParseNamedWindows();
-        return new SelectStatement(distinct, projections, source, where, groupBy, having, namedWindows, [], null, null);
+        return new SelectStatement(distinct, projections, source, where, groupBy, having, namedWindows, [], null, null, distinctOn);
     }
 
     private IReadOnlyList<NamedWindowDefinition> ParseNamedWindows()
@@ -3294,6 +3355,15 @@ internal sealed class SqlParser
 
     private TableSource ParseSimpleTableSource()
     {
+        // LATERAL is not a keyword: only LATERAL followed by a parenthesized query is a LATERAL
+        // subquery. `FROM t1, LATERAL t2` names a table LATERAL with the alias t2, as in Turso.
+        if (TryConsumeLateralSubqueryStart())
+        {
+            var lateralQuery = ParseQuery();
+            Expect(TokenKind.RightParen);
+            return new DerivedTableSource(lateralQuery, ParseTableAlias(), Lateral: true);
+        }
+
         if (Consume(TokenKind.LeftParen))
         {
             if (IsQueryStart())
@@ -3304,7 +3374,7 @@ internal sealed class SqlParser
             }
 
             // Parenthesized join clause, e.g. a JOIN (b JOIN c ON ...) ON ...
-            var inner = ParseTableSource();
+            var inner = ParseNested(static parser => parser.ParseTableSource());
             Expect(TokenKind.RightParen);
             return inner;
         }
@@ -3438,6 +3508,27 @@ internal sealed class SqlParser
             || keyword.Equals("USING", StringComparison.OrdinalIgnoreCase)
             || keyword.Equals("WHERE", StringComparison.OrdinalIgnoreCase)
             || keyword.Equals("WINDOW", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Consumes <c>LATERAL (</c> when a query follows it, and leaves the lexer untouched
+    /// otherwise.
+    /// </summary>
+    private bool TryConsumeLateralSubqueryStart()
+    {
+        if (_lexer.Current is not { Kind: TokenKind.Identifier, IsQuoted: false }
+            || !_lexer.Current.Text.Equals("LATERAL", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var snapshot = _lexer.Snapshot();
+        _lexer.Next();
+        if (Consume(TokenKind.LeftParen) && IsQueryStart())
+            return true;
+
+        _lexer.Restore(snapshot);
+        return false;
     }
 
     private bool IsQueryStart()
@@ -4104,7 +4195,7 @@ internal sealed class SqlParser
             // Unlike ABORT, IGNORE has no meaning outside a trigger: there is no triggering
             // statement to skip, so Turso rejects it here (translator.rs: ResolveType::Ignore).
             if (!_inTriggerBody)
-                throw Error("RAISE() may only be used within a trigger program.");
+                throw Error("RAISE() may only be used within a trigger-program");
 
             Expect(TokenKind.RightParen);
             return new RaiseExpression(RaiseAction.Ignore, null);
@@ -4135,7 +4226,7 @@ internal sealed class SqlParser
         // only requires a trigger when the action isn't Abort). ROLLBACK and FAIL still require
         // one, since there is no enclosing trigger transaction/statement to roll back or fail.
         if (!_inTriggerBody && action != RaiseAction.Abort)
-            throw Error("RAISE() may only be used within a trigger program.");
+            throw Error("RAISE() may only be used within a trigger-program");
 
         if (!shorthand)
             Expect(TokenKind.Comma);

@@ -1873,7 +1873,7 @@ public class EmbeddedEngineTests
         {
             parameterIndex.Bind(1, SqlValue.Integer(1));
             Assert.Throws<EmbeddedSqlException>(() => parameterIndex.Step())!
-                .Message.Should().Contain("parameters are prohibited");
+                .Message.Should().Contain("parameters prohibited");
         }
         // "custom" is a valid application-defined collation name syntactically, but nothing has
         // registered a callback for it on this connection, so CREATE INDEX must fail closed with

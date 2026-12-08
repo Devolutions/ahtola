@@ -325,6 +325,24 @@ public sealed partial class EmbeddedDatabase : IDisposable
     private readonly Dictionary<(string Name, int Arity), Func<IReadOnlyList<SqlValue>, SqlValue>> _scalarFunctions = new();
     private readonly Dictionary<(string Name, int Arity), ManagedAggregateFunction> _aggregateFunctions = new();
     private readonly Dictionary<string, Func<string, string, int>> _collations = new(StringComparer.OrdinalIgnoreCase);
+
+    // The name each collation was last registered with, which PRAGMA collation_list reports
+    // (the _collations keys are upper-cased).
+    private readonly Dictionary<string, string> _collationDisplayNames = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The names of the collations registered on this database, as they were registered,
+    /// sorted by name.
+    /// </summary>
+    internal string[] GetRegisteredCollationNames()
+    {
+        lock (_gate)
+        {
+            return [.. _collations.Keys
+                .Select(key => _collationDisplayNames.GetValueOrDefault(key, key))
+                .Order(StringComparer.Ordinal)];
+        }
+    }
     /// <summary>
     /// In-memory-only "is this custom/overridden-collation index currently safe for
     /// planning/writes" cache, keyed by index name, holding the file store's committed
@@ -2014,7 +2032,9 @@ public sealed partial class EmbeddedDatabase : IDisposable
         {
             scalarFunctions = _scalarFunctions.ToArray();
             aggregateFunctions = _aggregateFunctions.ToArray();
-            collations = _collations.ToArray();
+            collations = [.. _collations.Select(pair => KeyValuePair.Create(
+                _collationDisplayNames.GetValueOrDefault(pair.Key, pair.Key),
+                pair.Value))];
         }
 
         foreach (var ((name, arity), function) in scalarFunctions)
@@ -2134,6 +2154,7 @@ public sealed partial class EmbeddedDatabase : IDisposable
         lock (_gate)
         {
             _collations[normalizedName] = compare;
+            _collationDisplayNames[normalizedName] = name;
             _hasCustomCollations = true;
             // Remembered permanently (never removed on unregister): once a built-in name has
             // been overridden, any durable index using it can no longer be assumed to have been
@@ -2163,6 +2184,7 @@ public sealed partial class EmbeddedDatabase : IDisposable
         lock (_gate)
         {
             removed = _collations.Remove(name.ToUpperInvariant());
+            _collationDisplayNames.Remove(name);
             _hasCustomCollations = _collations.Count != 0;
 
             // Every index that depends on the now-unregistered name must stop being offered to
@@ -10501,7 +10523,8 @@ public sealed partial class EmbeddedDatabase : IDisposable
                     table,
                     Enumerable.Repeat(SqlValue.Null, table.Columns.Length).ToArray(),
                     targetRowId: 0,
-                    Enumerable.Repeat(SqlValue.Null, table.Columns.Length).ToArray()) with
+                    Enumerable.Repeat(SqlValue.Null, table.Columns.Length).ToArray(),
+                    excludedRowId: 0) with
                 {
                     Parent = triggerRow,
                 };
@@ -10771,6 +10794,7 @@ public sealed partial class EmbeddedDatabase : IDisposable
         CancellationToken cancellationToken,
         SourceRow? groupByScope = null)
     {
+        EnsureQueryNestingStack();
         cancellationToken.ThrowIfCancellationRequested();
         switch (statement)
         {
@@ -11781,7 +11805,7 @@ public sealed partial class EmbeddedDatabase : IDisposable
         foreach (var projection in returning)
         {
             if (projection.Expression is QualifiedStarExpression)
-                throw new EmbeddedSqlException("RETURNING may not use TABLE.* wildcards");
+                throw new EmbeddedSqlException("RETURNING may not use \"TABLE.*\" wildcards");
             if (projection.Expression is not StarExpression
                 && (ContainsAggregate(projection.Expression) || ContainsWindowFunction(projection.Expression)))
             {
@@ -12873,7 +12897,7 @@ public sealed partial class EmbeddedDatabase : IDisposable
         foreach (var projection in statement.Returning)
         {
             if (projection.Expression is QualifiedStarExpression)
-                throw new EmbeddedSqlException("RETURNING may not use TABLE.* wildcards");
+                throw new EmbeddedSqlException("RETURNING may not use \"TABLE.*\" wildcards");
             if (ContainsAggregate(projection.Expression) || ContainsWindowFunction(projection.Expression))
                 throw new EmbeddedSqlException("aggregate and window functions are not allowed in RETURNING");
         }
@@ -12945,7 +12969,7 @@ public sealed partial class EmbeddedDatabase : IDisposable
         foreach (var projection in returning)
         {
             if (projection.Expression is QualifiedStarExpression)
-                throw new EmbeddedSqlException("RETURNING may not use TABLE.* wildcards");
+                throw new EmbeddedSqlException("RETURNING may not use \"TABLE.*\" wildcards");
             if (ContainsAggregate(projection.Expression) || ContainsWindowFunction(projection.Expression))
                 throw new EmbeddedSqlException("aggregate and window functions are not allowed in RETURNING");
             ValidateExpressionSchema(
@@ -12974,7 +12998,7 @@ public sealed partial class EmbeddedDatabase : IDisposable
         foreach (var projection in statement.Returning)
         {
             if (projection.Expression is QualifiedStarExpression)
-                throw new EmbeddedSqlException("RETURNING may not use TABLE.* wildcards");
+                throw new EmbeddedSqlException("RETURNING may not use \"TABLE.*\" wildcards");
             if (ContainsAggregate(projection.Expression) || ContainsWindowFunction(projection.Expression))
                 throw new EmbeddedSqlException("aggregate and window functions are not allowed in RETURNING");
             ValidateExpressionSchema(
@@ -13527,9 +13551,14 @@ public sealed partial class EmbeddedDatabase : IDisposable
                     table,
                     original,
                     originalRowId,
-                    candidate);
+                    candidate,
+                    candidateRowId);
+                // SQLite compiles the DO UPDATE WHERE and SET into the statement program, so an
+                // uncorrelated subquery there runs once, at the first conflict, and keeps that
+                // value for the later conflicts of the same INSERT.
+                var upsertProgramContext = updateContext with { PreserveSubqueryMemoSnapshot = true };
                 if (updateAction.Where is not null
-                    && !IsTrue(Evaluate(updateAction.Where, parameters, source, updateContext)))
+                    && !IsTrue(Evaluate(updateAction.Where, parameters, source, upsertProgramContext)))
                 {
                     continue;
                 }
@@ -13542,7 +13571,7 @@ public sealed partial class EmbeddedDatabase : IDisposable
                     originalRowId,
                     source,
                     parameters,
-                    updateContext);
+                    upsertProgramContext);
                 var updatedRows = new List<SqlValue[]>(table.Rows);
                 updatedRows[conflictPosition] = updated;
                 var updatedRowIds = new List<long>(table.RowIds);
@@ -14259,11 +14288,14 @@ public sealed partial class EmbeddedDatabase : IDisposable
         EmbeddedTable table,
         SqlValue[] target,
         long targetRowId,
-        SqlValue[] excluded)
+        SqlValue[] excluded,
+        long excludedRowId)
     {
-        var values = new SqlValue[target.Length + excluded.Length];
+        var excludedRowIdSlot = target.Length + excluded.Length;
+        var values = new SqlValue[excludedRowIdSlot + 1];
         Array.Copy(target, values, target.Length);
         Array.Copy(excluded, 0, values, target.Length, excluded.Length);
+        values[excludedRowIdSlot] = table.HasRowid ? SqlValue.Integer(excludedRowId) : SqlValue.Null;
         var qualified = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var targetShadowsExcluded = targetName.Equals("excluded", StringComparison.OrdinalIgnoreCase);
         for (var index = 0; index < table.Columns.Length; index++)
@@ -14271,6 +14303,14 @@ public sealed partial class EmbeddedDatabase : IDisposable
             qualified.Add($"{targetName}.{table.Columns[index]}", index);
             if (!targetShadowsExcluded)
                 qualified.Add($"excluded.{table.Columns[index]}", table.Columns.Length + index);
+        }
+
+        // excluded.rowid (and oid, _rowid_) is the rowid of the row the INSERT proposed,
+        // unless the table has a column of that name.
+        if (!targetShadowsExcluded && table.HasRowid)
+        {
+            foreach (var rowIdName in (ReadOnlySpan<string>)["rowid", "oid", "_rowid_"])
+                qualified.TryAdd($"excluded.{rowIdName}", excludedRowIdSlot);
         }
 
         return new SourceRow(
@@ -14282,6 +14322,7 @@ public sealed partial class EmbeddedDatabase : IDisposable
             ColumnDefinitions: table.ColumnDefinitions
                 .Cast<EmbeddedColumn?>()
                 .Concat(table.ColumnDefinitions)
+                .Append(null)
                 .ToArray());
     }
 
@@ -14325,13 +14366,6 @@ public sealed partial class EmbeddedDatabase : IDisposable
 
                     var qualifier = column.Name[..separator];
                     var name = column.Name[(separator + 1)..];
-                    if (qualifier.Equals("excluded", StringComparison.OrdinalIgnoreCase)
-                        && EmbeddedTable.IsRowidAliasName(name))
-                    {
-                        throw new EmbeddedSqlException(
-                            "Managed UPSERT DO UPDATE does not support excluded.rowid references.");
-                    }
-
                     // Inside a trigger body, NEW.column/OLD.column refer to the trigger's row
                     // images and are resolved at runtime by TriggerRowFrame.GetValue; allow them
                     // through validation so a trigger-body UPSERT can reference the firing row.
@@ -14351,9 +14385,14 @@ public sealed partial class EmbeddedDatabase : IDisposable
 
                     return;
                 }
-            case ScalarSubqueryExpression or ExistsExpression or InSubqueryExpression:
-                throw new EmbeddedSqlException(
-                    "Managed UPSERT DO UPDATE does not support subquery expressions.");
+            case ScalarSubqueryExpression or ExistsExpression:
+                // A subquery binds its own FROM first and reads the target row and
+                // excluded.* as outer columns (CreateUpsertSourceRow), so its names are
+                // resolved when it runs, as in a plain UPDATE.
+                return;
+            case InSubqueryExpression inSubquery:
+                ValidateUpsertUpdateExpression(tableName, inSubquery.Value, allowTriggerQualifiers);
+                return;
             case FunctionExpression function:
                 foreach (var argument in function.Arguments)
                     ValidateUpsertUpdateExpression(tableName, argument, allowTriggerQualifiers);
@@ -19487,7 +19526,7 @@ public sealed partial class EmbeddedDatabase : IDisposable
         foreach (var projection in returning)
         {
             if (projection.Expression is QualifiedStarExpression)
-                throw new EmbeddedSqlException("RETURNING may not use TABLE.* wildcards");
+                throw new EmbeddedSqlException("RETURNING may not use \"TABLE.*\" wildcards");
             if (projection.Expression is StarExpression)
                 continue;
             if (ContainsAggregate(projection.Expression) || ContainsWindowFunction(projection.Expression))
@@ -20104,6 +20143,7 @@ public sealed partial class EmbeddedDatabase : IDisposable
         SourceRow? outerRow)
     {
         context.CheckInterrupt();
+        EnsureQueryNestingStack();
         if (context.OuterAggregateScope is not null
             && statement is SelectStatement selectStatement
             && !SelectIsAggregateBearing(selectStatement))
@@ -20175,6 +20215,9 @@ public sealed partial class EmbeddedDatabase : IDisposable
         SourceRow? outerRow)
     {
         context.CheckInterrupt();
+        if (select.DistinctOn is not null)
+            return ExecuteDistinctOnSelect(select, parameters, context, outerRow);
+
         select = ConsumeTursoFullOuterDuplicateEquijoinWhere(select);
         select = BindTableValuedFunctionSources(select, context);
         ValidateSelectIndexDirectives(select, context);
@@ -20266,6 +20309,10 @@ public sealed partial class EmbeddedDatabase : IDisposable
     {
         if (context.Tables.ContainsKey(ManagedTypeRegistry.TableName))
             return false;
+        // A LATERAL subquery runs once per row on its left, which only the evaluator's
+        // correlated join path does.
+        if (SourceContainsLateral(select.Source))
+            return false;
         var isVirtualTableScan = select.Source is TableValuedFunctionSource
             || select.Source is NamedTableSource named
                 && TryGetVirtualTable(context, named, out _);
@@ -20284,6 +20331,14 @@ public sealed partial class EmbeddedDatabase : IDisposable
         || select.Projections.Any(projection => ContainsAggregate(projection.Expression))
         || select.Having is not null && ContainsAggregate(select.Having)
         || select.OrderBy.Any(term => ContainsAggregate(term.Expression));
+
+    private static bool SourceContainsLateral(TableSource? source)
+        => source switch
+        {
+            DerivedTableSource { Lateral: true } => true,
+            JoinTableSource join => SourceContainsLateral(join.Left) || SourceContainsLateral(join.Right),
+            _ => false,
+        };
 
     private static bool SourceContainsSemiOrAntiJoin(TableSource? source)
         => source is JoinTableSource join
@@ -35617,6 +35672,9 @@ out bool hasReturning)
         bool bindingsAlreadyResolved = false)
     {
         context.CheckInterrupt();
+        if (statement.DistinctOn is not null)
+            return ExecuteDistinctOnSelect(statement, parameters, context, outerRow);
+
         statement = BindTableValuedFunctionSources(statement, context);
         ValidateSelectIndexDirectives(statement, context);
         statement = StripUnusableForcedIndexForCountStar(statement, context);
@@ -38907,6 +38965,7 @@ out bool hasReturning)
         {
             InsertStatement insert => insert.Rows.Sum(row => row.Sum(expression => CountReferencesInExpression(expression, name)))
                 + (insert.Source is null ? 0 : CountAllReferences(insert.Source, name))
+                + (insert.Upsert is null ? 0 : CountUpsertReferences(insert.Upsert, name))
                 + (insert.Returning?.Sum(projection => CountReferencesInExpression(projection.Expression, name)) ?? 0),
             UpdateStatement update => update.Assignments.Sum(assignment => CountReferencesInExpression(assignment.Value, name))
                 + (update.From is null ? 0 : CountReferencesInTableSource(update.From, name))
@@ -38923,6 +38982,16 @@ out bool hasReturning)
             _ => 0,
         };
     }
+
+    // The DO UPDATE SET and WHERE of an UPSERT can read a CTE of the INSERT's WITH clause
+    // through a subquery.
+    private static int CountUpsertReferences(UpsertClause upsert, string name)
+        => upsert.Clauses().Sum(clause =>
+            (clause.TargetWhere is null ? 0 : CountReferencesInExpression(clause.TargetWhere, name))
+            + (clause.Action is DoUpdateUpsertAction update
+                ? update.Assignments.Sum(assignment => CountReferencesInExpression(assignment.Value, name))
+                    + (update.Where is null ? 0 : CountReferencesInExpression(update.Where, name))
+                : 0));
 
     private static int CountStatementReferences(ParsedStatement statement, string name)
     {
@@ -41707,7 +41776,8 @@ out bool hasReturning)
                 ? source.Condition
                 : new BinaryExpression(rightPredicate, BinaryOperator.And, source.Condition);
         var rightIsCorrelatedTableFunction = !leftIsReverseCorrelatedSource
-            && source.Right is TableValuedFunctionSource { Arguments.Count: > 0 };
+            && source.Right is TableValuedFunctionSource { Arguments.Count: > 0 }
+                or DerivedTableSource { Lateral: true };
         var rightIsCorrelatedVirtualTable = !leftIsReverseCorrelatedSource
             && source.Kind == JoinKind.Inner
             && source.Right is NamedTableSource rightVirtualSource
@@ -44770,15 +44840,24 @@ out bool hasReturning)
     {
         return statement switch
         {
-            SelectStatement select => GetColumnNames(
-                select.Projections,
-                GetOutputColumns(select.Source, context),
-                GetRawOutputColumns(select.Source, context)),
+            SelectStatement select => DescribeSelect(select, context),
             CompoundSelectStatement compound => DescribeQuery(compound.Terms[0], context),
             WithSelectStatement with => DescribeWithSelect(with, context),
             ValuesClause values => DescribeValues(values),
             _ => throw new EmbeddedSqlException($"Unsupported query type {statement.GetType().Name}."),
         };
+    }
+
+    private static string[] DescribeSelect(SelectStatement select, QueryContext context)
+    {
+        // Only a join has raw columns that differ from its output columns. Reading a
+        // derived table's columns once, not twice, keeps describing nested derived tables
+        // linear in their depth instead of 2^depth.
+        var outputColumns = GetOutputColumns(select.Source, context);
+        var rawOutputColumns = select.Source is JoinTableSource
+            ? GetRawOutputColumns(select.Source, context)
+            : outputColumns;
+        return GetColumnNames(select.Projections, outputColumns, rawOutputColumns);
     }
 
     private static string[] DescribeValues(ValuesClause values)
@@ -47478,6 +47557,12 @@ out bool hasReturning)
         if (statement.Source is null)
             return;
 
+        // SQLite and Turso 0.9 cap a FROM clause at 64 tables (TableReferences::MAX_JOINED_TABLES,
+        // SQLite's BMS); a derived table or a view counts as one.
+        if (CountJoinedTables(statement.Source) > MaximumJoinedTables)
+            throw new EmbeddedSqlException($"at most {MaximumJoinedTables} tables in a join");
+
+        ValidateLateralJoins(statement.Source);
         ValidateRightJoinPlacement(statement.Source);
 
         var fullOuterJoins = new List<JoinTableSource>();
@@ -53951,7 +54036,7 @@ out bool hasReturning)
             if (!knownScalar)
                 throw new EmbeddedSqlException($"no such function: {function.Name}");
             throw new EmbeddedSqlException(
-                $"{function.Name} may not be used as a window function");
+                $"{function.Name.ToLowerInvariant()}() may not be used as a window function");
         }
 
         if (function.Filter is not null && !isAggregate)
@@ -61645,6 +61730,7 @@ public sealed partial class EmbeddedConnection : IDisposable
     private bool _foreignKeys;
     private bool _deferForeignKeys;
     private bool _recursiveTriggers;
+    private bool _automaticIndex = true;
     private readonly Dictionary<EmbeddedDatabase, long> _cacheSizes = [];
     // PRAGMA max_page_count is a property of this connection's pager for each schema, as in
     // SQLite and Turso (Pager::max_page_count): never persisted, never shared with another
@@ -63242,6 +63328,7 @@ public sealed partial class EmbeddedConnection : IDisposable
         _foreignKeys = false;
         _deferForeignKeys = false;
         _recursiveTriggers = false;
+        _automaticIndex = true;
         _tempStore = 0;
         _ignoreCheckConstraints = false;
         _requireWhere = false;
@@ -63799,6 +63886,8 @@ public sealed partial class EmbeddedConnection : IDisposable
                 return ExecutePragmaDeferForeignKeys(deferForeignKeys);
             case PragmaRecursiveTriggersStatement recursiveTriggers:
                 return ExecutePragmaRecursiveTriggers(recursiveTriggers);
+            case PragmaAutomaticIndexStatement automaticIndex:
+                return ExecutePragmaAutomaticIndex(automaticIndex);
             case PragmaCaptureDataChangesConnectionStatement captureDataChanges:
                 return ExecutePragmaCaptureDataChangesConnection(captureDataChanges);
             case PragmaHeaderIntegerStatement headerInteger:
@@ -63843,6 +63932,8 @@ public sealed partial class EmbeddedConnection : IDisposable
                 return ExecutePragmaListTypes(listTypes);
             case PragmaFunctionListStatement functionList:
                 return ExecutePragmaFunctionList(functionList);
+            case PragmaCollationListStatement collationList:
+                return ExecutePragmaCollationList(collationList);
             case PragmaModuleListStatement moduleList:
                 return ExecutePragmaModuleList(moduleList);
             case PragmaEncryptionStatement encryption:
@@ -64675,6 +64766,7 @@ public sealed partial class EmbeddedConnection : IDisposable
         => statement is PragmaForeignKeysStatement
             or PragmaDeferForeignKeysStatement
             or PragmaRecursiveTriggersStatement
+            or PragmaAutomaticIndexStatement
             or PragmaCountChangesStatement
             or PragmaBusyTimeoutStatement;
 
@@ -69293,6 +69385,26 @@ Func<string, ParsedStatement> rewrite)
             0);
     }
 
+    /// <summary>
+    /// <c>PRAGMA automatic_index</c> (Turso v0.9). The setting is kept and reported per
+    /// connection. Results never depend on it; the managed planner still builds automatic
+    /// indexes when it is off (docs/turso-remaining-gap-plan.md).
+    /// </summary>
+    private ExecutionResult ExecutePragmaAutomaticIndex(PragmaAutomaticIndexStatement statement)
+    {
+        ValidatePragmaSchema(statement.Schema);
+        if (statement.Enabled is { } enabled)
+        {
+            _automaticIndex = enabled;
+            return ExecutionResult.Empty;
+        }
+
+        return new ExecutionResult(
+            ["automatic_index"],
+            [[SqlValue.Integer(_automaticIndex ? 1 : 0)]],
+            0);
+    }
+
     private ExecutionResult ExecutePragmaHeaderInteger(
         PragmaHeaderIntegerStatement statement,
         CancellationToken cancellationToken)
@@ -70133,22 +70245,23 @@ Func<string, ParsedStatement> rewrite)
     private long _ftsMergeThreshold = DefaultFtsMergeThreshold;
 
     /// <summary>
-    /// Turso's pragma names in <c>PragmaName</c> order (its <c>pragma_list</c> output on a
-    /// non-Apple build), followed by the pragmas only Ahtola implements.
+    /// Turso's pragma names in v0.9 <c>PragmaName</c> order (its <c>pragma_list</c> output on
+    /// a non-Apple build), followed by the pragmas only Ahtola implements.
     /// </summary>
     internal static readonly string[] PragmaListNames =
     [
-        "application_id", "auto_vacuum", "busy_timeout", "cache_size", "cache_spill", "count_changes",
-        "cipher", "data_sync_retry", "database_list", "encoding", "freelist_count", "foreign_keys",
-        "foreign_key_list", "full_column_names", "function_list", "ignore_check_constraints",
-        "integrity_check", "journal_mode", "locking_mode", "quick_check", "hexkey", "legacy_file_format",
-        "max_page_count", "module_list", "page_count", "page_size", "query_only", "schema_version",
-        "short_column_names", "i_am_a_dummy", "require_where", "synchronous", "temp_store", "index_info",
-        "index_xinfo", "index_list", "table_list", "table_info", "table_xinfo", "capture_data_changes_conn",
-        "unstable_capture_data_changes_conn", "user_version", "wal_checkpoint", "mvcc_checkpoint_threshold",
+        "application_id", "auto_vacuum", "automatic_index", "busy_timeout", "cache_size", "cache_spill",
+        "collation_list", "count_changes", "cipher", "data_sync_retry", "database_list", "defer_foreign_keys",
+        "encoding", "freelist_count", "foreign_keys", "foreign_key_check", "foreign_key_list",
+        "full_column_names", "function_list", "ignore_check_constraints", "integrity_check", "journal_mode",
+        "locking_mode", "quick_check", "hexkey", "legacy_file_format", "max_page_count", "module_list",
+        "page_count", "page_size", "query_only", "schema_version", "short_column_names", "i_am_a_dummy",
+        "require_where", "synchronous", "temp_store", "index_info", "index_xinfo", "index_list", "table_list",
+        "table_info", "table_xinfo", "capture_data_changes_conn", "unstable_capture_data_changes_conn",
+        "user_version", "wal_autocheckpoint", "wal_checkpoint", "mvcc_checkpoint_threshold",
         "mvcc_gc_threshold", "mvcc_group_commit", "fts_merge_threshold", "list_types",
         "empty_result_callbacks", "vdbe_trace",
-        "defer_foreign_keys", "foreign_key_check", "recursive_triggers",
+        "recursive_triggers",
     ];
 
     /// <summary>
@@ -70278,6 +70391,28 @@ Func<string, ParsedStatement> rewrite)
     }
 
     private static readonly string[] ListTypesColumns = ["type", "parent", "encode", "decode", "default", "operators"];
+
+    /// <summary>
+    /// <c>PRAGMA collation_list</c>, as Turso 0.9 lists it (core/translate/pragma.rs): the
+    /// collations registered on the connection sorted by name, then the built-in RTRIM, NOCASE
+    /// and BINARY, numbered from 0.
+    /// </summary>
+    private ExecutionResult ExecutePragmaCollationList(PragmaCollationListStatement statement)
+    {
+        ValidatePragmaSchema(statement.Schema);
+        var names = _database.GetRegisteredCollationNames()
+            .Where(static name => !IsBuiltinCollationName(name))
+            .Concat(["RTRIM", "NOCASE", "BINARY"]);
+        return new ExecutionResult(
+            ["seq", "name"],
+            [.. names.Select(static (name, seq) => new[] { SqlValue.Integer(seq), SqlValue.Text(name) })],
+            0);
+
+        static bool IsBuiltinCollationName(string name)
+            => name.Equals("RTRIM", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("NOCASE", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("BINARY", StringComparison.OrdinalIgnoreCase);
+    }
 
     private ExecutionResult ExecutePragmaFunctionList(PragmaFunctionListStatement statement)
     {
@@ -70520,6 +70655,8 @@ Func<string, ParsedStatement> rewrite)
             return ["defer_foreign_keys"];
         if (statement is PragmaRecursiveTriggersStatement { Enabled: null })
             return ["recursive_triggers"];
+        if (statement is PragmaAutomaticIndexStatement { Enabled: null })
+            return ["automatic_index"];
         if (statement is PragmaCaptureDataChangesConnectionStatement { Value: null })
             return ["capture_data_changes_conn", "table_name", "version"];
         if (statement is PragmaHeaderIntegerStatement { Value: null } headerInteger)
@@ -70579,6 +70716,8 @@ Func<string, ParsedStatement> rewrite)
             return ["pragma_list"];
         if (statement is PragmaFunctionListStatement)
             return ["name", "builtin", "type", "enc", "narg", "flags"];
+        if (statement is PragmaCollationListStatement)
+            return ["seq", "name"];
         if (statement is PragmaModuleListStatement)
             return ["name"];
         if (statement is PragmaEncryptionStatement { Value: null } encryption)
@@ -71022,6 +71161,7 @@ public sealed class EmbeddedStatement : IDisposable
             || _statement is PragmaForeignKeysStatement { Enabled: null }
             || _statement is PragmaDeferForeignKeysStatement { Enabled: null }
             || _statement is PragmaRecursiveTriggersStatement { Enabled: null }
+            || _statement is PragmaAutomaticIndexStatement { Enabled: null }
             || _statement is PragmaHeaderIntegerStatement { Value: null }
             || _statement is PragmaJournalModeStatement
             || _statement is PragmaPageSizeStatement { Value: null }
@@ -71037,6 +71177,7 @@ public sealed class EmbeddedStatement : IDisposable
             || _statement is PragmaMvccGroupCommitStatement { Enabled: null }
             || _statement is PragmaFtsMergeThresholdStatement { Value: null }
             || _statement is PragmaListStatement
+            || _statement is PragmaCollationListStatement
             || EmbeddedDatabase.TryGetReturning(_statement, out _, out _))
         {
             ExecuteIfNeeded();
@@ -72259,13 +72400,13 @@ internal sealed class EmbeddedTable
                     throw new EmbeddedSqlException($"no such column: {column.Name}");
                 return;
             case ParameterExpression:
-                throw new EmbeddedSqlException($"parameters are prohibited in {context}s");
+                throw new EmbeddedSqlException($"parameters prohibited in {context}s");
             case RowValueExpression rowValue:
                 foreach (var value in rowValue.Values)
                     ValidateConstraintExpression(value, allowColumns, context, definingColumn);
                 return;
             case ScalarSubqueryExpression or ExistsExpression or InSubqueryExpression:
-                throw new EmbeddedSqlException($"subqueries are prohibited in {context}s");
+                throw new EmbeddedSqlException($"subqueries prohibited in {context}s");
             case StarExpression or QualifiedStarExpression:
                 throw new EmbeddedSqlException($"cannot use '*' in a {context}");
             case FunctionExpression function:
@@ -72297,7 +72438,7 @@ internal sealed class EmbeddedTable
                     if (IsCorpusDependentMethodFunction(function.Name))
                     {
                         throw new EmbeddedSqlException(
-                            $"non-deterministic functions are prohibited in {context}s");
+                            $"non-deterministic functions prohibited in {context}s");
                     }
                 }
 

@@ -142,7 +142,7 @@ public sealed partial class EmbeddedDatabase
         QueryContext context,
         SourceRow? outerRow)
     {
-        if (select.Source is not DerivedTableSource derived
+        if (select.Source is not DerivedTableSource { Lateral: false } derived
             || derived.Query is not SelectStatement inner
             || !CanFlattenInnerSelect(inner)
             || !CanFlattenOuterSelect(select))
@@ -323,6 +323,25 @@ public sealed partial class EmbeddedDatabase
                 continue;
 
             if (!referenceCounts.TryGetValue(column.Name, out var count) || count > 1)
+                return select;
+        }
+
+        // Each reference gets its own copy of the inner expression, so flattening nested
+        // derived tables that each read a computed column several times multiplies the size
+        // of the statement at each level (4^16 terms for 16 levels of `x+x+x+x`). Keep such
+        // a derived table, which evaluates the inner expression once per row instead.
+        var substitutedNodes = 0L;
+        foreach (var column in derivedColumns)
+        {
+            if (column.Expression is ColumnExpression or LiteralExpression
+                || !referenceCounts.TryGetValue(column.Name, out var count)
+                || count < 2)
+            {
+                continue;
+            }
+
+            substitutedNodes += count * (long)CountExpressionNodes(column.Expression, MaximumFlattenedSubstitutionNodes);
+            if (substitutedNodes > MaximumFlattenedSubstitutionNodes)
                 return select;
         }
 
@@ -2863,6 +2882,19 @@ public sealed partial class EmbeddedDatabase
     /// must be free of calls whose result can change and of subqueries (which carry their own
     /// evaluation and memoization lifetime).
     /// </summary>
+    private const int MaximumFlattenedSubstitutionNodes = 4096;
+
+    /// <summary>
+    /// The number of expression nodes in <paramref name="expression"/>, counting at most
+    /// <paramref name="limit"/> + 1 of them.
+    /// </summary>
+    private static int CountExpressionNodes(Expression expression, int limit)
+    {
+        var count = 0;
+        var modelled = ForEachExpression(expression, _ => ++count <= limit);
+        return modelled ? count : limit + 1;
+    }
+
     private static bool IsDuplicationSafeExpression(Expression expression)
         => !ContainsNonDeterministicFunction(expression)
             && !ContainsSubqueryExpression(expression)

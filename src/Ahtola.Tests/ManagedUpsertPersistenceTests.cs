@@ -103,7 +103,7 @@ public sealed class ManagedUpsertPersistenceTests
                 $"Data Source={path};Pooling=False;Local Provider=Managed");
             managed.Invoking(static connection => connection.Open())
                 .Should().Throw<Exception>()
-                .WithMessage("*non-deterministic functions are prohibited in index expressions*");
+                .WithMessage("*non-deterministic functions prohibited in index expressions*");
         }
         finally
         {

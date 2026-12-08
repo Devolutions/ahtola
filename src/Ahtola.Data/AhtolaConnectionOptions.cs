@@ -41,6 +41,8 @@ public class AhtolaConnectionOptions
 
     public bool RecursiveTriggers => _builder.RecursiveTriggers;
 
+    public bool BinaryGuid => _builder.BinaryGuid;
+
     public bool ForeignReadOnly => _builder.ForeignReadOnly;
 
     public int SyncInterval => _builder.SyncInterval;

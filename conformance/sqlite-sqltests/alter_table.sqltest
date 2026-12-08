@@ -1,6 +1,21 @@
 @database :memory:
 
 @cross-check-integrity
+test alter-table-rename-mixed-case-autoincrement {
+    CREATE TABLE "Foo"(id INTEGER PRIMARY KEY AUTOINCREMENT, v);
+    INSERT INTO foo(v) VALUES(1),(2),(3);
+    ALTER TABLE FOO RENAME TO bar;
+    DELETE FROM bar;
+    INSERT INTO bar(v) VALUES(9);
+    SELECT * FROM bar;
+    SELECT * FROM sqlite_sequence;
+}
+expect {
+    4|9
+    bar|4
+}
+
+@cross-check-integrity
 test alter-table-rename-table {
     CREATE TABLE t1 (x INTEGER PRIMARY KEY, u);
     ALTER TABLE t1 RENAME TO t2;
@@ -31,6 +46,18 @@ test alter-table-rename-then-recreate-with-autoindex {
 expect {
     sqlite_autoindex_new_t_1|new_t
     sqlite_autoindex_t_1|t
+}
+
+@cross-check-integrity
+test alter-table-rename-keeps-autoindex-of-table-with-same-prefix {
+    CREATE TABLE activity (id INTEGER PRIMARY KEY, kind TEXT UNIQUE);
+    CREATE TABLE activity_word (kind TEXT NOT NULL, code TEXT NOT NULL, PRIMARY KEY (kind, code));
+    ALTER TABLE activity RENAME TO activity_old;
+    SELECT name, tbl_name FROM sqlite_schema WHERE type = 'index' ORDER BY name;
+}
+expect {
+    sqlite_autoindex_activity_old_1|activity_old
+    sqlite_autoindex_activity_word_1|activity_word
 }
 
 @cross-check-integrity
@@ -67,6 +94,40 @@ test alter-table-rename-column-table-primary-key-collate {
 }
 expect {
     a|x
+}
+
+@skip-if mvcc "WITHOUT ROWID tables are not supported in MVCC mode"
+@cross-check-integrity
+test alter-table-rename-column-without-rowid-first-key-column {
+    CREATE TABLE t (a, b, c, PRIMARY KEY (a, b, c)) WITHOUT ROWID;
+    INSERT INTO t VALUES (1, 2, 3);
+    ALTER TABLE t RENAME COLUMN a TO x;
+    SELECT * FROM t;
+    SELECT count(*) FROM t WHERE x = 1;
+    INSERT INTO t VALUES (4, 5, 6);
+    SELECT * FROM t;
+    SELECT count(*) FROM t WHERE x = 4 AND b = 5 AND c = 6;
+}
+expect {
+    1|2|3
+    1
+    1|2|3
+    4|5|6
+    1
+}
+
+@skip-if mvcc "WITHOUT ROWID tables are not supported in MVCC mode"
+@cross-check-integrity
+test alter-table-rename-column-without-rowid-two-column-key {
+    CREATE TABLE t (a, b, PRIMARY KEY (a, b)) WITHOUT ROWID;
+    INSERT INTO t VALUES (1, 2);
+    ALTER TABLE t RENAME COLUMN a TO x;
+    SELECT * FROM t;
+    SELECT count(*) FROM t WHERE x = 1;
+}
+expect {
+    1|2
+    1
 }
 
 @skip-if mvcc "views not supported in MVCC mode"
@@ -857,6 +918,25 @@ expect {
     1|hello
 }
 
+# Differential-fuzzer regression: successful ADD COLUMN statements can expose
+# empty result metadata, so their observable result is the resulting schema.
+@cross-check-integrity
+test strict-alter-add-column-resulting-schema {
+    CREATE TABLE tbl_imaginative_chris (
+        col_captivating_building INTEGER PRIMARY KEY,
+        col_ravishing_yearzero TEXT UNIQUE
+    ) STRICT;
+    ALTER TABLE tbl_imaginative_chris ADD COLUMN col_loyal_sarnoff TEXT;
+    SELECT name, type
+      FROM pragma_table_info('tbl_imaginative_chris')
+     ORDER BY cid;
+}
+expect {
+    col_captivating_building|INTEGER
+    col_ravishing_yearzero|TEXT
+    col_loyal_sarnoff|TEXT
+}
+
 @cross-check-integrity
 test strict-alter-add-column-any {
     CREATE TABLE t(a INTEGER) STRICT;
@@ -1085,6 +1165,31 @@ test alter-table-rename-column-updates-unique-sets {
 }
 expect pattern {
     CREATE TABLE t\s*\(a INTEGER, c TEXT, d INTEGER, UNIQUE\s*\(c\)\)
+}
+
+@cross-check-integrity
+test alter-table-rename-column-updates-self-referencing-foreign-key {
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, b TEXT UNIQUE, p TEXT REFERENCES t(b));
+    INSERT INTO t VALUES (1, 'x', NULL);
+    ALTER TABLE t RENAME b TO c;
+    ALTER TABLE t ADD d INTEGER;
+    INSERT INTO t VALUES (2, 'y', 'x', 0);
+    SELECT sql FROM sqlite_schema WHERE type = 'table';
+}
+expect pattern {
+    CREATE TABLE t\s*\(.*REFERENCES t\s*\(c\).*\)
+}
+
+test alter-table-rename-column-keeps-self-referencing-foreign-key-enforced {
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE t(id INTEGER PRIMARY KEY, b TEXT UNIQUE, p TEXT REFERENCES t(b));
+    INSERT INTO t VALUES (1, 'x', NULL);
+    ALTER TABLE t RENAME b TO c;
+    INSERT INTO t VALUES (2, 'y', 'missing');
+}
+expect error {
+    FOREIGN KEY constraint failed
 }
 
 @cross-check-integrity
@@ -1643,6 +1748,133 @@ expect {
     1|55
 }
 
+test alter-table-rename-column-trigger-subquery-reads-other-table {
+    DROP TABLE IF EXISTS t;
+    DROP TABLE IF EXISTS u;
+    DROP TABLE IF EXISTS src;
+    DROP TABLE IF EXISTS log;
+    CREATE TABLE t (a INT);
+    CREATE TABLE u (a INT);
+    CREATE TABLE src (v INT);
+    CREATE TABLE log (x);
+    CREATE TRIGGER tr AFTER INSERT ON src BEGIN
+        INSERT INTO log SELECT (SELECT a FROM u) FROM t;
+        INSERT INTO log SELECT (SELECT a FROM (SELECT 8 AS a)) FROM t;
+    END;
+    CREATE TRIGGER tr_t AFTER INSERT ON t BEGIN
+        INSERT INTO log SELECT (SELECT a FROM u) + 10;
+    END;
+    INSERT INTO u VALUES (7);
+    ALTER TABLE t RENAME COLUMN a TO b;
+    INSERT INTO t VALUES (100);
+    INSERT INTO src VALUES (1);
+    SELECT x FROM log;
+    SELECT sql FROM sqlite_schema WHERE name = 'tr';
+}
+expect pattern {
+    17\s+7\s+8\s+CREATE TRIGGER tr AFTER INSERT ON src\s+BEGIN\s+INSERT INTO log SELECT \(SELECT a FROM u\) FROM t;\s+INSERT INTO log SELECT \(SELECT a FROM \(SELECT 8 AS a\)\) FROM t;?\s+END
+}
+
+test alter-table-rename-column-trigger-subquery-reads-view-or-table-valued-function {
+    DROP TABLE IF EXISTS t;
+    DROP VIEW IF EXISTS vw;
+    DROP TABLE IF EXISTS src;
+    DROP TABLE IF EXISTS log;
+    CREATE TABLE t (a INT, value INT);
+    CREATE VIEW vw AS SELECT 5 AS a;
+    CREATE TABLE src (v INT);
+    CREATE TABLE log (x);
+    CREATE TRIGGER tr AFTER INSERT ON src BEGIN
+        INSERT INTO log SELECT (SELECT a FROM vw) FROM t;
+        INSERT INTO log SELECT (SELECT value FROM json_each('[3]')) FROM t;
+    END;
+    INSERT INTO t VALUES (100, 200);
+    ALTER TABLE t RENAME COLUMN a TO b;
+    ALTER TABLE t RENAME COLUMN value TO c;
+    INSERT INTO src VALUES (1);
+    SELECT x FROM log;
+    SELECT sql FROM sqlite_schema WHERE name = 'tr';
+}
+expect pattern {
+    5\s+3\s+CREATE TRIGGER tr AFTER INSERT ON src\s+BEGIN\s+INSERT INTO log SELECT \(SELECT a FROM vw\) FROM t;\s+INSERT INTO log SELECT \(SELECT value FROM json_each\s?\('\[3\]'\)\) FROM t;?\s+END
+}
+
+test alter-table-rename-column-trigger-subquery-reads-cte-or-join {
+    DROP TABLE IF EXISTS t;
+    DROP TABLE IF EXISTS u;
+    DROP TABLE IF EXISTS w;
+    DROP TABLE IF EXISTS src;
+    DROP TABLE IF EXISTS log;
+    CREATE TABLE t (a INT);
+    CREATE TABLE u (a INT);
+    CREATE TABLE w (k INT);
+    CREATE TABLE src (v INT);
+    CREATE TABLE log (x);
+    CREATE TRIGGER tr AFTER INSERT ON src BEGIN
+        INSERT INTO log WITH u AS (SELECT 1 AS z) SELECT (SELECT a FROM u) FROM t;
+        INSERT INTO log SELECT (SELECT count(*) FROM u JOIN w ON a = k) FROM t;
+        INSERT INTO log SELECT count(*) FROM t JOIN w ON a = k;
+    END;
+    INSERT INTO t VALUES (5);
+    INSERT INTO u VALUES (7);
+    INSERT INTO w VALUES (7);
+    ALTER TABLE t RENAME COLUMN a TO b;
+    INSERT INTO src VALUES (1);
+    SELECT x FROM log;
+    SELECT sql FROM sqlite_schema WHERE name = 'tr';
+}
+expect pattern {
+    5\s+1\s+0\s+CREATE TRIGGER tr AFTER INSERT ON src\s+BEGIN\s+INSERT INTO log WITH u AS \(SELECT 1 AS z\) SELECT \(SELECT b FROM u\) FROM t;\s+INSERT INTO log SELECT \(SELECT count\s?\(\*\) FROM u JOIN w ON a = k\) FROM t;\s+INSERT INTO log SELECT count\s?\(\*\) FROM t JOIN w ON b = k;?\s+END
+}
+
+test alter-table-rename-column-trigger-subquery-reads-star-of-other-table {
+    DROP TABLE IF EXISTS t;
+    DROP TABLE IF EXISTS u;
+    DROP TABLE IF EXISTS src;
+    DROP TABLE IF EXISTS log;
+    CREATE TABLE t (a INT);
+    CREATE TABLE u (a INT);
+    CREATE TABLE src (v INT);
+    CREATE TABLE log (x);
+    CREATE TRIGGER tr AFTER INSERT ON src BEGIN
+        INSERT INTO log SELECT (SELECT a FROM (SELECT * FROM u)) FROM t;
+        INSERT INTO log SELECT (SELECT a FROM (SELECT u.* FROM u) AS d) FROM t;
+    END;
+    INSERT INTO t VALUES (100);
+    INSERT INTO u VALUES (7);
+    ALTER TABLE t RENAME COLUMN a TO b;
+    INSERT INTO src VALUES (1);
+    SELECT x FROM log;
+    SELECT sql FROM sqlite_schema WHERE name = 'tr';
+}
+expect pattern {
+    7\s+7\s+CREATE TRIGGER tr AFTER INSERT ON src\s+BEGIN\s+INSERT INTO log SELECT \(SELECT a FROM \(SELECT \* FROM u\)\) FROM t;\s+INSERT INTO log SELECT \(SELECT a FROM \(SELECT u\.\* FROM u\) AS d\) FROM t;?\s+END
+}
+
+test alter-table-rename-column-trigger-table-valued-function-reads-left-tables {
+    DROP TABLE IF EXISTS t;
+    DROP TABLE IF EXISTS u;
+    DROP TABLE IF EXISTS src;
+    DROP TABLE IF EXISTS log;
+    CREATE TABLE t (a INT);
+    CREATE TABLE u (a INT);
+    CREATE TABLE src (v INT);
+    CREATE TABLE log (x);
+    CREATE TRIGGER tr AFTER INSERT ON src BEGIN
+        INSERT INTO log SELECT j.value FROM t, json_each(a) AS j;
+        INSERT INTO log SELECT (SELECT j.value FROM u, json_each(a) AS j) FROM t;
+    END;
+    INSERT INTO t VALUES ('[1]');
+    INSERT INTO u VALUES ('[7]');
+    ALTER TABLE t RENAME COLUMN a TO b;
+    INSERT INTO src VALUES (1);
+    SELECT x FROM log;
+    SELECT sql FROM sqlite_schema WHERE name = 'tr';
+}
+expect pattern {
+    1\s+7\s+CREATE TRIGGER tr AFTER INSERT ON src\s+BEGIN\s+INSERT INTO log SELECT j\.value FROM t, json_each\s?\(b\) AS j;\s+INSERT INTO log SELECT \(SELECT j\.value FROM u, json_each\s?\(a\) AS j\) FROM t;?\s+END
+}
+
 test alter-table-rename-trigger-exists-subquery {
     DROP TABLE IF EXISTS t1;
     DROP TABLE IF EXISTS t2;
@@ -1660,6 +1892,43 @@ test alter-table-rename-trigger-exists-subquery {
 }
 expect {
     42
+}
+
+# A FROM subquery cannot see the other tables in the same FROM clause, so the
+# unqualified `a` in `(SELECT a FROM u)` reads u.a and must not be renamed.
+@cross-check-integrity
+test alter-table-rename-column-trigger-keeps-from-subquery-column {
+    CREATE TABLE t(a INT);
+    CREATE TABLE u(a INT);
+    CREATE TABLE src(v INT);
+    CREATE TRIGGER tr AFTER INSERT ON src BEGIN
+        SELECT s.a FROM t, (SELECT a FROM u) AS s;
+    END;
+    ALTER TABLE t RENAME COLUMN a TO b;
+    INSERT INTO src VALUES (1);
+    SELECT count(*) FROM src;
+}
+expect {
+    1
+}
+
+@cross-check-integrity
+test alter-table-rename-column-trigger-from-subquery-reads-other-table {
+    CREATE TABLE t(a INT);
+    CREATE TABLE u(a INT, b INT);
+    CREATE TABLE src(v INT);
+    CREATE TABLE log(x);
+    INSERT INTO t VALUES (100);
+    INSERT INTO u VALUES (1, 2);
+    CREATE TRIGGER tr AFTER INSERT ON src BEGIN
+        INSERT INTO log SELECT s.a FROM t, (SELECT a FROM u) AS s;
+    END;
+    ALTER TABLE t RENAME COLUMN a TO b;
+    INSERT INTO src VALUES (1);
+    SELECT x FROM log;
+}
+expect {
+    1
 }
 
 test alter-table-rename-then-rename-column-trigger {
@@ -2164,6 +2433,223 @@ expect {
     900
 }
 
+# A TEMP trigger on a main table lives in the temp schema, but its table is in
+# main. RENAME COLUMN on any other table (in main or attached) must still find
+# that table and leave the trigger alone.
+test alter-table-rename-column-attached-with-temp-trigger-on-main {
+    ATTACH ':memory:' AS aux;
+    CREATE TABLE tt_main_m (x);
+    CREATE TABLE aux.tt_aux_s (a);
+    CREATE TEMP TRIGGER tt_main_tr AFTER INSERT ON main.tt_main_m BEGIN SELECT 1; END;
+    ALTER TABLE aux.tt_aux_s RENAME COLUMN a TO z;
+    SELECT sql FROM aux.sqlite_schema WHERE name = 'tt_aux_s';
+}
+expect {
+    CREATE TABLE tt_aux_s (z)
+}
+
+test alter-table-rename-column-other-table-with-temp-trigger-on-main {
+    CREATE TABLE tt_m2 (x);
+    CREATE TABLE tt_s2 (a);
+    CREATE TEMP TRIGGER tt_tr2 AFTER INSERT ON tt_m2 BEGIN SELECT 1; END;
+    ALTER TABLE tt_s2 RENAME COLUMN a TO z;
+    SELECT sql FROM sqlite_schema WHERE name = 'tt_s2';
+}
+expect {
+    CREATE TABLE tt_s2 (z)
+}
+
+test alter-table-rename-column-of-main-table-with-temp-trigger {
+    CREATE TABLE tt_m3 (x);
+    CREATE TABLE tt_log3 (v);
+    CREATE TEMP TRIGGER tt_tr3 AFTER UPDATE OF x ON main.tt_m3 BEGIN
+        INSERT INTO tt_log3 VALUES (new.x);
+    END;
+    ALTER TABLE tt_m3 RENAME COLUMN x TO y;
+    INSERT INTO tt_m3 VALUES (5);
+    UPDATE tt_m3 SET y = 7;
+    SELECT * FROM tt_log3;
+}
+expect {
+    7
+}
+
+# A TEMP trigger on main.m is not on aux.m or temp.m, even though the names
+# match. Renaming a column of one of those tables must leave the trigger's
+# NEW/OLD references and its UPDATE OF list alone.
+test alter-table-rename-column-attached-same-name-keeps-temp-trigger-on-main {
+    ATTACH ':memory:' AS aux;
+    CREATE TABLE tt_m4 (x);
+    CREATE TABLE aux.tt_m4 (x);
+    CREATE TABLE tt_log4 (v);
+    CREATE TEMP TRIGGER tt_tr4 AFTER INSERT ON main.tt_m4 BEGIN
+        INSERT INTO tt_log4 VALUES (new.x);
+    END;
+    ALTER TABLE aux.tt_m4 RENAME COLUMN x TO y;
+    INSERT INTO main.tt_m4 VALUES (1);
+    SELECT * FROM tt_log4;
+    SELECT sql FROM aux.sqlite_schema WHERE name = 'tt_m4';
+}
+expect {
+    1
+    CREATE TABLE tt_m4 (y)
+}
+
+test alter-table-rename-column-attached-same-name-keeps-update-of {
+    ATTACH ':memory:' AS aux;
+    CREATE TABLE tt_m5 (x);
+    CREATE TABLE aux.tt_m5 (x);
+    CREATE TABLE tt_log5 (v);
+    CREATE TEMP TRIGGER tt_tr5 AFTER UPDATE OF x ON main.tt_m5 BEGIN
+        INSERT INTO tt_log5 VALUES (new.x);
+    END;
+    ALTER TABLE aux.tt_m5 RENAME COLUMN x TO y;
+    INSERT INTO main.tt_m5 VALUES (1);
+    UPDATE main.tt_m5 SET x = 2;
+    SELECT * FROM tt_log5;
+    SELECT sql FROM aux.sqlite_schema WHERE name = 'tt_m5';
+}
+expect {
+    2
+    CREATE TABLE tt_m5 (y)
+}
+
+test alter-table-rename-column-temp-same-name-keeps-temp-trigger-on-main {
+    CREATE TABLE tt_m6 (x);
+    CREATE TEMP TABLE tt_m6 (x);
+    CREATE TABLE tt_log6 (v);
+    CREATE TEMP TRIGGER tt_tr6 AFTER UPDATE OF x ON main.tt_m6 BEGIN
+        INSERT INTO tt_log6 VALUES (new.x);
+    END;
+    ALTER TABLE temp.tt_m6 RENAME COLUMN x TO y;
+    INSERT INTO main.tt_m6 VALUES (1);
+    UPDATE main.tt_m6 SET x = 2;
+    SELECT * FROM tt_log6;
+    SELECT sql FROM sqlite_temp_schema WHERE name = 'tt_m6';
+}
+expect {
+    2
+    CREATE TABLE tt_m6 (y)
+}
+
+# A TEMP trigger on an attached table (ON aux.s) names its table with the
+# database. ALTER TABLE on any table must look the trigger's table up in aux,
+# not in temp or main.
+test alter-table-rename-column-with-temp-trigger-on-attached-table {
+    ATTACH ':memory:' AS aux;
+    CREATE TABLE aux.tt_s7 (a);
+    CREATE TABLE tt_o7 (b);
+    CREATE TEMP TRIGGER tt_tr7 AFTER INSERT ON aux.tt_s7 BEGIN SELECT 1; END;
+    ALTER TABLE tt_o7 RENAME COLUMN b TO c;
+    SELECT sql FROM sqlite_schema WHERE name = 'tt_o7';
+}
+expect {
+    CREATE TABLE tt_o7 (c)
+}
+
+test alter-table-rename-column-of-attached-table-with-temp-trigger {
+    ATTACH ':memory:' AS aux;
+    CREATE TABLE aux.tt_s8 (a);
+    CREATE TABLE aux.tt_t8 (b);
+    CREATE TEMP TRIGGER tt_tr8 AFTER UPDATE OF a ON aux.tt_s8 BEGIN
+        SELECT new.a, old.a;
+    END;
+    ALTER TABLE aux.tt_t8 RENAME COLUMN b TO c;
+    ALTER TABLE aux.tt_s8 RENAME COLUMN a TO z;
+    INSERT INTO aux.tt_s8 VALUES (1);
+    UPDATE aux.tt_s8 SET z = 2;
+    SELECT * FROM aux.tt_s8;
+    SELECT sql FROM aux.sqlite_schema WHERE name IN ('tt_s8', 'tt_t8') ORDER BY name;
+    SELECT instr(sql, 'UPDATE OF z') > 0, instr(sql, 'new.z') > 0, instr(sql, 'old.z') > 0
+    FROM sqlite_temp_schema WHERE name = 'tt_tr8';
+}
+expect {
+    2
+    CREATE TABLE tt_s8 (z)
+    CREATE TABLE tt_t8 (c)
+    1|1|1
+}
+
+# RENAME TO, ADD COLUMN and DROP COLUMN on another table, then RENAME COLUMN
+# and RENAME TO on the trigger's own table. The trigger keeps its `aux.`
+# qualifier throughout.
+test alter-table-other-alters-with-temp-trigger-on-attached-table {
+    ATTACH ':memory:' AS aux;
+    CREATE TABLE aux.tt_s9 (a);
+    CREATE TABLE tt_o9 (b);
+    CREATE TEMP TRIGGER tt_tr9 AFTER INSERT ON aux.tt_s9 BEGIN SELECT new.a; END;
+    ALTER TABLE tt_o9 RENAME TO tt_o9b;
+    ALTER TABLE tt_o9b ADD COLUMN d;
+    ALTER TABLE tt_o9b DROP COLUMN d;
+    ALTER TABLE tt_o9b RENAME COLUMN b TO c;
+    ALTER TABLE aux.tt_s9 RENAME TO tt_s9b;
+    INSERT INTO aux.tt_s9b VALUES (1);
+    SELECT name, sql LIKE '%(c)' FROM sqlite_schema WHERE name = 'tt_o9b';
+    SELECT name FROM aux.sqlite_schema WHERE type = 'table';
+    SELECT instr(sql, 'ON aux.') > 0 FROM sqlite_temp_schema WHERE name = 'tt_tr9';
+}
+expect {
+    tt_o9b|1
+    tt_s9b
+    1
+}
+
+# An unqualified TEMP trigger on a main table keeps its unqualified `ON` name
+# when its SQL is rebuilt after a RENAME TO or RENAME COLUMN.
+test alter-table-rename-keeps-unqualified-temp-trigger-table {
+    CREATE TABLE tt_m10 (x);
+    CREATE TABLE tt_o10 (b);
+    CREATE TEMP TRIGGER tt_tr10 AFTER INSERT ON tt_m10 BEGIN SELECT * FROM tt_o10; END;
+    ALTER TABLE tt_o10 RENAME TO tt_o10b;
+    ALTER TABLE tt_m10 RENAME COLUMN x TO y;
+    SELECT instr(sql, 'ON tt_m10') > 0, instr(sql, 'main.') = 0, instr(sql, 'tt_o10b') > 0
+    FROM sqlite_temp_schema WHERE name = 'tt_tr10';
+    ALTER TABLE tt_m10 RENAME TO tt_m10b;
+    SELECT instr(sql, 'tt_m10b') > 0, instr(sql, 'main.') = 0
+    FROM sqlite_temp_schema WHERE name = 'tt_tr10';
+}
+expect {
+    1|1|1
+    1|1
+}
+
+# A TEMP trigger ON aux.s whose body names o: RENAME o TO o2 rebuilds the
+# trigger's SQL, which must keep `aux.` so a later RENAME COLUMN still finds s.
+test alter-table-rename-body-table-keeps-attached-temp-trigger-qualifier {
+    ATTACH ':memory:' AS aux;
+    CREATE TABLE aux.tt_s11 (a);
+    CREATE TABLE tt_o11 (b);
+    CREATE TABLE tt_p11 (q);
+    CREATE TEMP TRIGGER tt_tr11 AFTER INSERT ON aux.tt_s11 BEGIN SELECT * FROM tt_o11; END;
+    ALTER TABLE tt_o11 RENAME TO tt_o11b;
+    ALTER TABLE tt_p11 RENAME COLUMN q TO r;
+    SELECT sql FROM sqlite_schema WHERE name = 'tt_p11';
+    SELECT instr(sql, 'ON aux.tt_s11') > 0, instr(sql, 'tt_o11b') > 0
+    FROM sqlite_temp_schema WHERE name = 'tt_tr11';
+}
+expect {
+    CREATE TABLE tt_p11 (r)
+    1|1
+}
+
+# The trigger's `ON aux.` names the database by name. After aux is detached
+# and attached again under another index, ALTER TABLE still finds aux.s.
+test alter-table-temp-trigger-on-reattached-database {
+    ATTACH ':memory:' AS aux;
+    CREATE TABLE aux.tt_s12 (a);
+    CREATE TABLE tt_p12 (q);
+    CREATE TEMP TRIGGER tt_tr12 AFTER INSERT ON aux.tt_s12 BEGIN SELECT 1; END;
+    DETACH aux;
+    ATTACH ':memory:' AS tt_x12;
+    ATTACH ':memory:' AS aux;
+    CREATE TABLE aux.tt_s12 (a);
+    ALTER TABLE tt_p12 RENAME COLUMN q TO r;
+    SELECT sql FROM sqlite_schema WHERE name = 'tt_p12';
+}
+expect {
+    CREATE TABLE tt_p12 (r)
+}
+
 test temp-trigger-attached-read-cross-table {
     ATTACH ':memory:' AS aux;
     CREATE TABLE aux.src_temp_aux_read (a INTEGER PRIMARY KEY, b);
@@ -2268,6 +2754,51 @@ test alter-table-drop-column-cross-table-trigger-select-surviving-column {
 }
 expect {
     2
+}
+
+test alter-table-drop-column-trigger-uses-old-rowid {
+    CREATE TABLE drop_rowid_src (id INTEGER PRIMARY KEY, a INT, b TEXT);
+    CREATE TABLE drop_rowid_audit (rid INT);
+    CREATE TRIGGER trig_drop_rowid AFTER DELETE ON drop_rowid_src BEGIN
+        INSERT INTO drop_rowid_audit VALUES (OLD.rowid);
+    END;
+    ALTER TABLE drop_rowid_src DROP COLUMN b;
+    INSERT INTO drop_rowid_src VALUES (7, 1);
+    DELETE FROM drop_rowid_src;
+    SELECT * FROM drop_rowid_audit;
+}
+expect {
+    7
+}
+
+test alter-table-drop-column-trigger-uses-rowid-names-of-other-table {
+    CREATE TABLE drop_rowid_other (a, b);
+    INSERT INTO drop_rowid_other VALUES (1, 2);
+    CREATE TABLE drop_rowid_driver (x);
+    CREATE TABLE drop_rowid_log (v, w);
+    CREATE TRIGGER trig_drop_rowid_other AFTER INSERT ON drop_rowid_driver BEGIN
+        INSERT INTO drop_rowid_log SELECT drop_rowid_other._rowid_, oid FROM drop_rowid_other;
+        UPDATE drop_rowid_other SET b = NEW.x WHERE rowid = 1;
+    END;
+    ALTER TABLE drop_rowid_other DROP COLUMN a;
+    INSERT INTO drop_rowid_driver VALUES (5);
+    SELECT * FROM drop_rowid_log;
+    SELECT * FROM drop_rowid_other;
+}
+expect {
+    1|1
+    5
+}
+
+test fail-drop-column-without-rowid-trigger-uses-old-rowid {
+    CREATE TABLE drop_no_rowid (id INTEGER PRIMARY KEY, a INT, b TEXT) WITHOUT ROWID;
+    CREATE TABLE drop_no_rowid_audit (rid INT);
+    CREATE TRIGGER trig_drop_no_rowid AFTER DELETE ON drop_no_rowid BEGIN
+        INSERT INTO drop_no_rowid_audit VALUES (OLD.rowid);
+    END;
+    ALTER TABLE drop_no_rowid DROP COLUMN b;
+}
+expect error {
 }
 
 test alter-table-drop-column-temp-trigger-select-surviving-column {
@@ -3123,6 +3654,24 @@ expect error {
     Cannot add a column with non-constant default
 }
 
+# A default that names a column is rejected even on an empty table, as in
+# CREATE TABLE. A bare name is a string literal.
+test alter-table-add-column-default-with-column-name-errors {
+    CREATE TABLE t_cnd(x INTEGER);
+    ALTER TABLE t_cnd ADD COLUMN b DEFAULT (x * 0 + 4);
+}
+expect error {
+    is not constant
+}
+
+test alter-table-add-column-parenthesized-column-name-default-errors {
+    CREATE TABLE t_cnd2(x INTEGER);
+    ALTER TABLE t_cnd2 ADD COLUMN b DEFAULT (x);
+}
+expect error {
+    is not constant
+}
+
 # The following preserve-schema-collate tests ensure that alter table
 # preserve the original collation defined on table creation.
 # https://github.com/tursodatabase/turso/issues/8254
@@ -3165,4 +3714,193 @@ test alter-table-add-column-preserve-schema-collate-locale {
 }
 expect {
     CREATE TABLE tbl (c TEXT COLLATE "fr-FR", d)
+}
+
+@skip-if mvcc "views not supported in MVCC mode"
+test alter-table-rename-view-rejected {
+    CREATE TABLE t(a);
+    CREATE VIEW v AS SELECT a FROM t;
+    ALTER TABLE v RENAME TO w;
+}
+expect error {
+    view v may not be altered
+}
+
+@skip-if mvcc "views not supported in MVCC mode"
+test alter-table-add-column-to-view-rejected {
+    CREATE TABLE t(a);
+    CREATE VIEW v AS SELECT a FROM t;
+    ALTER TABLE v ADD COLUMN z;
+}
+expect error {
+    Cannot add a column to a view
+}
+
+@skip-if mvcc "views not supported in MVCC mode"
+test alter-table-rename-view-column-rejected {
+    CREATE TABLE t(a);
+    CREATE VIEW v AS SELECT a FROM t;
+    ALTER TABLE v RENAME COLUMN a TO q;
+}
+expect error {
+    cannot rename columns of view "v"
+}
+
+@skip-if mvcc "views not supported in MVCC mode"
+test alter-table-drop-view-column-rejected {
+    CREATE TABLE t(a, b);
+    CREATE VIEW v AS SELECT a, b FROM t;
+    ALTER TABLE v DROP COLUMN a;
+}
+expect error {
+    cannot drop column from view "v"
+}
+
+@cross-check-integrity
+@skip-if mvcc "views not supported in MVCC mode"
+test alter-table-rename-table-updates-views {
+    CREATE TABLE t(x);
+    CREATE TABLE o(y);
+    INSERT INTO t VALUES (1);
+    INSERT INTO o VALUES (1);
+    CREATE VIEW v1 AS SELECT x FROM t;
+    CREATE VIEW v2 AS SELECT t.x, o.y FROM t JOIN o ON t.x = o.y;
+    CREATE VIEW v3 AS SELECT y FROM o WHERE y IN (SELECT x FROM t);
+    ALTER TABLE t RENAME TO t2;
+    SELECT * FROM v1;
+    SELECT * FROM v2;
+    SELECT * FROM v3;
+}
+expect {
+    1
+    1|1
+    1
+}
+
+@cross-check-integrity
+@skip-if mvcc "views not supported in MVCC mode"
+test alter-table-rename-table-keeps-view-cte-and-alias-with-same-name {
+    CREATE TABLE t(x);
+    CREATE TABLE o(x);
+    INSERT INTO t VALUES (1);
+    INSERT INTO o VALUES (2);
+    CREATE VIEW v1 AS WITH t AS (SELECT 5 AS x) SELECT x FROM t;
+    CREATE VIEW v2 AS SELECT t.x FROM o AS t;
+    ALTER TABLE t RENAME TO t2;
+    SELECT * FROM v1;
+    SELECT * FROM v2;
+}
+expect {
+    5
+    2
+}
+
+@cross-check-integrity
+test alter-table-rename-table-keeps-trigger-alias-with-same-name {
+    CREATE TABLE t(x);
+    CREATE TABLE o(x);
+    CREATE TABLE log(v);
+    INSERT INTO o VALUES (2);
+    CREATE TRIGGER tr AFTER INSERT ON log WHEN new.v = 0 BEGIN
+        INSERT INTO log SELECT t.x FROM o AS t;
+    END;
+    ALTER TABLE t RENAME TO t2;
+    INSERT INTO log VALUES (0);
+    SELECT v FROM log ORDER BY v;
+}
+expect {
+    0
+    2
+}
+
+@cross-check-integrity
+@skip-if mvcc "views not supported in MVCC mode"
+test alter-table-rename-table-resolves-view-names-like-sqlite {
+    CREATE TABLE t(x);
+    CREATE TABLE o(x);
+    INSERT INTO t VALUES (1);
+    INSERT INTO o VALUES ('[2]');
+    CREATE VIEW v1 AS SELECT j.value FROM o AS t, json_each(t.x) AS j;
+    CREATE VIEW v2 AS WITH t AS (SELECT 7 AS x) SELECT x FROM main.t;
+    CREATE VIEW v3 AS SELECT t.x FROM t AS t;
+    ALTER TABLE t RENAME TO t2;
+    SELECT * FROM v1;
+    SELECT * FROM v2;
+    SELECT * FROM v3;
+}
+expect {
+    2
+    1
+    1
+}
+
+@cross-check-integrity
+test alter-table-rename-table-renames-schema-qualified-trigger-ref-under-cte {
+    CREATE TABLE t(x);
+    CREATE TABLE log(v);
+    INSERT INTO t VALUES (1);
+    CREATE TRIGGER tr AFTER INSERT ON log WHEN new.v = 0 BEGIN
+        INSERT INTO log WITH t AS (SELECT 7 AS x) SELECT x FROM main.t;
+    END;
+    ALTER TABLE t RENAME TO t2;
+    INSERT INTO log VALUES (0);
+    SELECT v FROM log ORDER BY v;
+}
+expect {
+    0
+    1
+}
+
+@cross-check-integrity
+@skip-if mvcc "views not supported in MVCC mode"
+test alter-table-rename-table-updates-view-limit-and-window {
+    CREATE TABLE t(x);
+    INSERT INTO t VALUES (1);
+    CREATE VIEW v1 AS SELECT 1 LIMIT (SELECT count(*) FROM t) OFFSET (SELECT count(*) - 1 FROM t);
+    CREATE VIEW v2 AS SELECT sum(x) OVER w FROM t WINDOW w AS (PARTITION BY t.x ORDER BY t.x);
+    ALTER TABLE t RENAME TO t2;
+    SELECT * FROM v1;
+    SELECT * FROM v2;
+}
+expect {
+    1
+    1
+}
+
+# The missing-table check on triggers follows SQLite's name resolution order:
+# a query level's FROM clause resolves before its SELECT list, so the FROM
+# table is the one the error names. SQLite qualifies the name (main.x) and
+# turso does not, so the expectation is the table name alone. A subquery
+# inside a named WINDOW frame bound is not checked, which is what SQLite does
+# too.
+
+test alter-table-reports-the-from-table-before-a-result-column-subquery {
+    CREATE TABLE t(a,b);
+    CREATE TABLE u(x);
+    CREATE TRIGGER tr AFTER INSERT ON u BEGIN SELECT (SELECT 1 FROM missing_in_subquery) FROM missing_in_from; END;
+    ALTER TABLE t DROP COLUMN b;
+}
+expect error {
+    missing_in_from
+}
+
+test alter-table-ignores-a-subquery-in-a-named-window-frame-bound {
+    CREATE TABLE t(a,b);
+    CREATE TABLE u(x);
+    CREATE TRIGGER tr AFTER INSERT ON u BEGIN SELECT sum(x) OVER w FROM u WINDOW w AS (ROWS BETWEEN 1 PRECEDING AND (SELECT 1 FROM missing_in_frame) FOLLOWING); END;
+    ALTER TABLE t RENAME TO t2;
+    SELECT 'ok';
+}
+expect {
+    ok
+}
+
+test alter-table-rename-column-changes-only-case {
+    CREATE TABLE t(a INT, b INT);
+    ALTER TABLE t RENAME COLUMN a TO A;
+    SELECT name FROM pragma_table_info('t');
+}
+expect {
+    A
+    b
 }

@@ -1,0 +1,56 @@
+@database :memory:
+
+# Clauses inside a LATERAL subquery that read columns of the left side.
+# The statements run only through the SQLite frontend.
+# Tests with the same SQL for both frontends are in
+# testing/shared-sqltests/lateral-subquery-body.sqltest.
+
+setup data {
+    CREATE TABLE t1(a INT, b TEXT);
+    CREATE TABLE t2(a INT, c INT, d TEXT);
+    CREATE TABLE t3(c INT, e TEXT);
+    INSERT INTO t1 VALUES (1, 'p'), (2, 'q'), (3, 'r'), (4, 's');
+    INSERT INTO t2 VALUES (1, 10, 'x'), (2, 20, 'y'), (2, 30, 'z'), (3, 40, 'w'), (5, 50, 'v'), (2, 25, 'y'), (3, 40, 'x');
+    INSERT INTO t3 VALUES (10, 'k'), (20, 'l'), (30, 'm'), (30, 'n'), (60, 'o');
+}
+
+@setup data
+test having-without-group-by-reads-outer-column {
+    SELECT t1.a, s.n FROM t1, LATERAL (SELECT count(*) AS n FROM t2 HAVING count(*) > t1.a * 2) AS s ORDER BY 1;
+}
+expect {
+    1|7
+    2|7
+    3|7
+}
+
+# In SQLite, the ORDER BY and GROUP BY of a subquery cannot name the queries
+# that enclose it. The tables on the left of a LATERAL subquery are not such a
+# query, but the query around their FROM clause is.
+@setup data
+test order-by-cannot-name-the-query-around-the-from-clause {
+    SELECT (SELECT s.c FROM t2, LATERAL (SELECT c FROM t3 ORDER BY c * t1.a LIMIT 1) AS s LIMIT 1) FROM t1;
+}
+expect error {
+    no such column: t1.a
+}
+
+# The outer read is in a subquery inside a recursive CTE.
+@setup data
+test outer-read-in-recursive-cte {
+    SELECT a, s FROM t1, LATERAL (WITH RECURSIVE c(n) AS (SELECT (SELECT t1.a) UNION ALL SELECT n+1 FROM c WHERE n < 3) SELECT sum(n) AS s FROM c) WHERE a <= 2;
+}
+expect {
+    1|6
+    2|5
+}
+
+@setup data
+test outer-read-in-where-of-recursive-arm {
+    SELECT a, s FROM t1, LATERAL (WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n < (SELECT t1.a)) SELECT sum(n) AS s FROM c) WHERE a <= 3;
+}
+expect {
+    1|1
+    2|3
+    3|6
+}

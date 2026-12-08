@@ -7,50 +7,50 @@
       "repo": "tursodatabase/turso",
       "tag": "v0.7.2",
       "commit": "046e9cbf6",
-      "submodule": "historical analysis baseline; current read-only submodule is v0.8.1 (8549c1659)"
+      "submodule": "historical analysis baseline; current read-only submodule is v0.9.0-pre.9 (9a5eaeed26)"
     },
     "ahtola_ref": {
       "branch": "copilot/ahtola-turso-gap-analysis",
       "commit_at_analysis": "7b62a3f"
     },
     "conformance_ground_truth": "src/Ahtola.Tests/Conformance/managed-sqltest-expected-failures.txt (606 failure lines at analysis time)",
-    "current_conformance_expected_failures": 109,
-    "current_conformance_expected_failures_note": "Integrated work closes the original SQL/window/CTE correctness groups, 24 new SQL-extension, 14 generated-column/reserved-name, three legacy-view, safe ATTACH routing/CDC/sequence behavior, and the cycling-sequence commit failure. Non-cycling watermarks are repaired; its private row-count representation remains different. Multiple memory-only databases can commit atomically; any physical database write must be the transaction's sole database mutation. The planner and Plan/EXPLAIN parity work closes 31 additional conformance markers, including JSON EQP, grouped-derived probes, and correlated-IN automatic-index cursor allocation. Other assigned gaps and intentional feature/representation/eager-corruption differences remain. Executing the previously CLI-gated turso/fts.sqltest corpus adds five markers, all the CLI \"Parse error:\" prefix on otherwise identical MATCH-context errors. Refreshing the corpus to the pinned v0.8.1 content (33 new and 41 refreshed files) exposed 113 markers; the v0.8.1 parity work closed 80 of them (and two older generated-column integrity markers), and the remaining 33 are planner/EQP shapes the evaluator route does not execute plus documented storage-mode and message policies. These are not 109 independent bugs. The remaining-gap plan tracks current work; the 217 closed records below are historical dispositions.",
+    "current_conformance_expected_failures": 2531,
+    "current_conformance_expected_failures_note": "The v0.9.0-pre.9 corpus refresh (2026-12-07: 252 new, 271 refreshed and 1 deleted file) added 2,438 markers; 93 earlier markers remain and 16 closed. Most new markers are parenthesized/aliased join groups (~830) and RIGHT/FULL join chaining (~420); docs/turso-remaining-gap-plan.md (v0.9.0-pre.9 gap audit) groups the rest by cause.",
     "current_execution_plan": "docs/turso-remaining-gap-plan.md",
-    "last_reconciled": "2026-10-02",
-    "entry_count": 229,
+    "last_reconciled": "2026-12-07",
+    "entry_count": 242,
     "counts": {
       "by_layer": {
         "vdbe": 38,
-        "compilation": 69,
-        "parser": 30,
+        "compilation": 73,
+        "parser": 34,
         "functions": 28,
         "storage": 23,
-        "mvcc": 15,
-        "sync": 20,
-        "pragma": 6
+        "mvcc": 16,
+        "sync": 22,
+        "pragma": 8
       },
       "by_kind": {
-        "missing": 73,
-        "partial": 10,
-        "divergent": 78,
-        "extension": 9,
+        "missing": 80,
+        "partial": 11,
+        "divergent": 80,
+        "extension": 10,
         "parity": 57,
-        "intentional-divergence": 2
+        "intentional-divergence": 4
       },
       "by_severity": {
-        "s1-correctness": 41,
-        "s2-capability": 99,
-        "s3-perf": 33,
-        "s4-intentional": 56
+        "s1-correctness": 42,
+        "s2-capability": 106,
+        "s3-perf": 35,
+        "s4-intentional": 59
       },
       "by_effort": {
-        "S": 111,
-        "M": 78,
+        "S": 120,
+        "M": 82,
         "L": 40
       },
       "by_status": {
-        "closed": 229
+        "closed": 242
       }
     },
     "schema": {
@@ -1745,7 +1745,9 @@
       "ahtola_ref": "src/Ahtola.Core/Search/ManagedFtsFunctions.cs; src/Ahtola.Core/Search/ManagedFtsSearchIndex.cs; src/Ahtola.Core/Search/ManagedUnicode.cs; src/Ahtola.Core/SqliteBuiltinFunctions.cs::Names",
       "severity": "s3-perf",
       "effort": "L",
-      "conformance_links": ["conformance/sqlite-sqltests/turso/fts.sqltest"],
+      "conformance_links": [
+        "conformance/sqlite-sqltests/turso/fts.sqltest"
+      ],
       "notes": "Reconciled again against pinned v0.8.0-pre.7 on 2026-08-29. fts_match, fts_score and the pinned varargs fts_highlight(text..., before, after, query) ship over a pure-managed inverted index; fts_highlight_legacy and fts_snippet are explicit Ahtola extensions. Method queries use a distinct Tantivy-compatible grammar (adjacency OR, AND/NOT, field phrases/prefixes and boosts), while managed FTS5 keeps SQLite grammar. Tokenizers default/raw/simple/whitespace/ngram, default ngram 2..3, TEXT-only indexing, NULL match=0, unbound score=REAL 0.0, unordered column-set binding, duplicate-index ambiguity checks and all seven pinned FTS plan declarations are implemented. Unordered matches preserve rowid order and only complete score ordering uses top-k. Corpus-aware fts_score is schema-nondeterministic and is rejected from indexes, generated columns, partial predicates, and CHECK constraints. Completeness follow-up 2026-09-25: the upstream turso/fts.sqltest corpus now executes (it was skipped as @backend cli) and every upstream tests/integration/index_method FTS test plus tests/fuzz/fts.rs is ported (ManagedFtsUpstreamIntegrationTests); tokenizers reproduce Tantivy 0.26 exactly (char::is_alphanumeric runs, source-length remove-long, full per-character lowercase, ASCII-only whitespace) from a generated Unicode 16.0 table instead of host ICU, so globalization-invariant browser builds fold unicode61 accents correctly; fts_match on a join arm is pushed into that arm so its FTS index serves joins in either order with honest EXPLAIN QUERY PLAN rows; ORDER BY result aliases resolve under LIMIT 0. The one recorded semantic divergence is that an unfiltered ORDER BY fts_score(...) keeps non-matching rows at 0.0 (SQL semantics on every plan) where upstream returns only ranked hits. See docs/managed-index-methods.md.",
       "status": "closed"
     },
@@ -3318,6 +3320,177 @@
       "effort": "S",
       "conformance_links": [],
       "notes": "Recorded 2026-10-02 (v0.8.1 audit, second pass). Turso 0.8 rejects a journal_mode change while capture is on because its capture would silently stop. Ahtola's capture writes through the catalog in every mode and keeps recording across the change (covered by a test), so Ahtola allows it rather than imitating the limitation.",
+      "status": "closed"
+    },
+    {
+      "id": "parser-select-distinct-on",
+      "layer": "parser",
+      "kind": "missing",
+      "turso_ref": "turso-src/ast/lib.rs (Distinctness::On); turso-src/core/translate/select.rs and planner.rs (DISTINCT ON planning and its errors)",
+      "ahtola_ref": "src/Ahtola.Core/Parsing/SqlParser.cs::ParseSelectCore; src/Ahtola.Core/Parsing/SqlAst.cs::SelectStatement.DistinctOn; src/Ahtola.Core/EmbeddedDatabase.DistinctOn.cs; src/Ahtola.Tests/TursoV090FeatureTests.cs",
+      "severity": "s2-capability",
+      "effort": "M",
+      "conformance_links": [
+        "turso/distinct-on.sqltest"
+      ],
+      "notes": "Opened and closed 2026-12-07 by the v0.9.0-pre.9 gap audit (docs/turso-remaining-gap-plan.md). SELECT DISTINCT ON (keys) is a Turso SQLite-mode extension. Ahtola sorts by ORDER BY with the keys as hidden result columns, keeps the first row of each key under the keys' collations, then applies LIMIT/OFFSET. Upstream's errors for keys that do not lead ORDER BY, aggregate-only keys, volatile select lists and non-grouped keys are ported. Distinct stays set while DistinctOn is present so no rewrite flattens it.",
+      "status": "closed"
+    },
+    {
+      "id": "parser-lateral-subquery",
+      "layer": "parser",
+      "kind": "missing",
+      "turso_ref": "turso-src/core/translate/expand.rs (plan_join_constraint LATERAL rules); turso-src/ast (FromClause lateral)",
+      "ahtola_ref": "src/Ahtola.Core/Parsing/SqlParser.cs::TryConsumeLateralSubqueryStart; src/Ahtola.Core/EmbeddedDatabase.Lateral.cs; src/Ahtola.Core/EmbeddedDatabase.cs::GetJoinRows (rightIsCorrelatedTableFunction); src/Ahtola.Tests/TursoV090FeatureTests.cs",
+      "severity": "s2-capability",
+      "effort": "M",
+      "conformance_links": [
+        "turso/lateral.sqltest",
+        "turso/shared/lateral-errors.sqltest"
+      ],
+      "notes": "Opened and closed 2026-12-07 by the v0.9.0-pre.9 gap audit (docs/turso-remaining-gap-plan.md). LATERAL (subquery) runs once for each row on its left through the evaluator's correlated join path; it is never flattened, reordered or sent to the compiled route. RIGHT/FULL joins that feed a LATERAL reference fail with upstream's errors. A bare LATERAL is still a table name. turso/lateral-dml.sqltest (LATERAL in UPDATE FROM / DELETE) and some error-text cases stay in the ledger.",
+      "status": "closed"
+    },
+    {
+      "id": "pragma-collation-list",
+      "layer": "pragma",
+      "kind": "missing",
+      "turso_ref": "turso-src/core/translate/pragma.rs (PragmaName::CollationList)",
+      "ahtola_ref": "src/Ahtola.Core/EmbeddedDatabase.cs::ExecutePragmaCollationList/GetRegisteredCollationNames; src/Ahtola.Core/TableValuedFunctions.cs; src/Ahtola.Tests/TursoV090FeatureTests.cs",
+      "severity": "s2-capability",
+      "effort": "S",
+      "conformance_links": [
+        "turso/pragma_collation_list.sqltest"
+      ],
+      "notes": "Opened and closed 2026-12-07 by the v0.9.0-pre.9 gap audit (docs/turso-remaining-gap-plan.md). PRAGMA collation_list and pragma_collation_list list registered collations under the name they were registered with, then RTRIM, NOCASE and BINARY.",
+      "status": "closed"
+    },
+    {
+      "id": "pragma-automatic-index",
+      "layer": "pragma",
+      "kind": "partial",
+      "turso_ref": "turso-src/core/translate/pragma.rs (PragmaName::AutomaticIndex); turso-src/core/connection.rs::set_automatic_index",
+      "ahtola_ref": "src/Ahtola.Core/EmbeddedDatabase.cs::ExecutePragmaAutomaticIndex/PragmaListNames; src/Ahtola.Core/TableValuedFunctions.cs; src/Ahtola.Tests/TursoV090FeatureTests.cs",
+      "severity": "s3-perf",
+      "effort": "S",
+      "conformance_links": [
+        "pragma/automatic_index.sqltest"
+      ],
+      "notes": "Opened and closed 2026-12-07 by the v0.9.0-pre.9 gap audit (docs/turso-remaining-gap-plan.md). The setting is per connection, on by default, readable through pragma_automatic_index, and pragma_list uses the v0.9 PragmaName order. Results never depend on it. The planner still builds automatic indexes when it is off, so the two EXPLAIN QUERY PLAN cases stay in the ledger; that part is tracked in the plan.",
+      "status": "closed"
+    },
+    {
+      "id": "compile-join-table-limit",
+      "layer": "compilation",
+      "kind": "missing",
+      "turso_ref": "turso-src/core/translate/planner.rs (at most 64 tables in a join)",
+      "ahtola_ref": "src/Ahtola.Core/EmbeddedDatabase.cs::ValidateJoinStructure; src/Ahtola.Core/EmbeddedDatabase.Lateral.cs::CountJoinedTables",
+      "severity": "s2-capability",
+      "effort": "S",
+      "conformance_links": [],
+      "notes": "Opened and closed 2026-12-07 by the v0.9.0-pre.9 gap audit (docs/turso-remaining-gap-plan.md). A FROM clause with more than 64 tables fails with 'at most 64 tables in a join'.",
+      "status": "closed"
+    },
+    {
+      "id": "parser-query-nesting-limit",
+      "layer": "parser",
+      "kind": "missing",
+      "turso_ref": "turso-src/ast/lib.rs::MAX_QUERY_DEPTH/query_nested_too_deeply_message",
+      "ahtola_ref": "src/Ahtola.Core/Parsing/SqlParser.cs::ParseNested/MaximumQueryNestingDepth; src/Ahtola.Core/EmbeddedDatabase.Lateral.cs::EnsureQueryNestingStack",
+      "severity": "s1-correctness",
+      "effort": "S",
+      "conformance_links": [],
+      "notes": "Opened and closed 2026-12-07 by the v0.9.0-pre.9 gap audit (docs/turso-remaining-gap-plan.md). About 200 nested scalar subqueries overflowed the stack and crashed the process. The parser now stops at 500 nested queries with Turso's 'Query is nested too deeply (maximum depth 500)', and query validation and execution raise the same error when the remaining stack is too small.",
+      "status": "closed"
+    },
+    {
+      "id": "compile-upsert-do-update-subqueries",
+      "layer": "compilation",
+      "kind": "missing",
+      "turso_ref": "turso-src/core/translate/upsert.rs (DO UPDATE SET/WHERE subqueries, excluded rowid)",
+      "ahtola_ref": "src/Ahtola.Core/EmbeddedDatabase.cs::ValidateUpsertUpdateExpression/CreateUpsertSourceRow/CountUpsertReferences; src/Ahtola.Tests/TursoV090FeatureTests.cs",
+      "severity": "s2-capability",
+      "effort": "M",
+      "conformance_links": [
+        "upsert.sqltest"
+      ],
+      "notes": "Opened and closed 2026-12-07 by the v0.9.0-pre.9 gap audit (docs/turso-remaining-gap-plan.md). DO UPDATE SET and WHERE accept scalar, EXISTS and IN subqueries that read the target row and excluded.* as outer columns. An uncorrelated subquery runs once, at the first conflict (the PreserveSubqueryMemoSnapshot lifetime). excluded.rowid/oid/_rowid_ read the proposed row's rowid unless a column has that name, and a CTE of WITH ... INSERT is visible in the subqueries.",
+      "status": "closed"
+    },
+    {
+      "id": "compile-nested-derived-table-exponential-prepare",
+      "layer": "compilation",
+      "kind": "divergent",
+      "turso_ref": "turso-src sqlite/conformance/sqlite-sqltests/from-subquery-affinity.sqltest::deeply-nested-subquery-with-repeated-column-references",
+      "ahtola_ref": "src/Ahtola.Core/EmbeddedDatabase.cs::DescribeSelect; src/Ahtola.Core/EmbeddedDatabase.SubqueryRewrites.cs::TryFlattenFromSubquery/CountExpressionNodes",
+      "severity": "s3-perf",
+      "effort": "S",
+      "conformance_links": [
+        "from-subquery-affinity.sqltest::deeply-nested-subquery-with-repeated-column-references"
+      ],
+      "notes": "Opened and closed 2026-12-07 by the v0.9.0-pre.9 gap audit (docs/turso-remaining-gap-plan.md). DescribeQuery read a derived table's columns twice per level, so 24 levels of SELECT * FROM (...) took about a minute. Flattening copied a computed column into every reference, so 16 levels of x+x+x+x grew to 4^16 terms and hung the corpus run. Both are now linear: columns are described once per level, and flattening keeps a derived table when the substitution would copy more than 4,096 expression nodes.",
+      "status": "closed"
+    },
+    {
+      "id": "compile-error-text-v09",
+      "layer": "compilation",
+      "kind": "divergent",
+      "turso_ref": "turso-src/core/translate/expr/binding.rs (prohibited in {place}); turso-src/core/translate/expr/translator.rs (RAISE trigger-program); turso-src/core/error.rs::invalid_function_type_message",
+      "ahtola_ref": "src/Ahtola.Core/IndexSemantics.cs; src/Ahtola.Core/EmbeddedDatabase.cs; src/Ahtola.Core/Parsing/SqlParser.cs",
+      "severity": "s2-capability",
+      "effort": "S",
+      "conformance_links": [],
+      "notes": "Opened and closed 2026-12-07 by the v0.9.0-pre.9 gap audit (docs/turso-remaining-gap-plan.md). Error texts now match SQLite and Turso 0.9: 'subqueries/parameters/non-deterministic functions prohibited in ...', 'the \".\" operator prohibited in ...', 'RAISE() may only be used within a trigger-program', 'RETURNING may not use \"TABLE.*\" wildcards' and '<name>() may not be used as a window function'.",
+      "status": "closed"
+    },
+    {
+      "id": "sync-binary-guid-option",
+      "layer": "sync",
+      "kind": "missing",
+      "turso_ref": "turso-src/bindings/dotnet/src/Turso.Data/TursoConnectionStringBuilder.cs::BinaryGuid; TursoParameter.ToValue(bool) (a39fff806b)",
+      "ahtola_ref": "src/Ahtola.Data/AhtolaConnectionStringBuilder.cs::BinaryGuid; src/Ahtola.Data/AhtolaParameter.cs::ToValue/ToSqlValue; src/Ahtola.Data/AhtolaRemoteClient.cs::BinaryGuid; src/Ahtola.Tests/TursoV090FeatureTests.cs",
+      "severity": "s2-capability",
+      "effort": "S",
+      "conformance_links": [],
+      "notes": "Opened and closed 2026-12-07 by the v0.9.0-pre.9 gap audit (docs/turso-remaining-gap-plan.md). AhtolaConnection accepts Binary GUID / BinaryGUID (default false). With it an untyped Guid binds as a 16-byte BLOB on local, remote and WebSocket commands; DbType.Guid keeps TEXT, and DbType.Binary makes a BLOB in every case, as upstream.",
+      "status": "closed"
+    },
+    {
+      "id": "sync-binary-guid-facade-default",
+      "layer": "sync",
+      "kind": "intentional-divergence",
+      "turso_ref": "turso-src/bindings/dotnet/src/Turso.Data.Sqlite/SqliteConnectionStringBuilder.cs (BinaryGUID default false)",
+      "ahtola_ref": "src/Ahtola.Data.Sqlite/SqliteConnectionStringBuilder.cs (BinaryGUID default true)",
+      "severity": "s4-intentional",
+      "effort": "S",
+      "conformance_links": [],
+      "notes": "Recorded 2026-12-07 by the v0.9.0-pre.9 gap audit (docs/turso-remaining-gap-plan.md). Turso's Turso.Data.Sqlite facade now defaults BinaryGUID to false (TEXT). Ahtola.Data.Sqlite keeps true (BLOB) because flipping it would change how existing databases store and compare GUID keys; that needs a product decision.",
+      "status": "closed"
+    },
+    {
+      "id": "parser-custom-types-sqlite-mode-kept",
+      "layer": "parser",
+      "kind": "extension",
+      "turso_ref": "turso-src commit 41360e480a (custom types removed from SQLite mode)",
+      "ahtola_ref": "src/Ahtola.Core (ExperimentalCustomTypesEnabled TYPE/DOMAIN subset); src/Ahtola.Data (custom_types sync experimental feature)",
+      "severity": "s4-intentional",
+      "effort": "S",
+      "conformance_links": [
+        "turso/record.sqltest"
+      ],
+      "notes": "Recorded 2026-12-07 by the v0.9.0-pre.9 gap audit (docs/turso-remaining-gap-plan.md). Turso 0.9 removed CREATE TYPE/DOMAIN, arrays, structs and record from SQLite mode and keeps them for its PostgreSQL frontend. Ahtola keeps its TYPE/DOMAIN subset behind ExperimentalCustomTypesEnabled and the custom_types sync feature as an Ahtola extension.",
+      "status": "closed"
+    },
+    {
+      "id": "mvcc-preparing-deleter-commit-dependency",
+      "layer": "mvcc",
+      "kind": "intentional-divergence",
+      "turso_ref": "turso-src/core/mvcc/database/mod.rs::check_version_conflicts (7e4da7d5f9)",
+      "ahtola_ref": "src/Ahtola.Core/Mvcc/MvStore.cs::IsWriteWriteConflict",
+      "severity": "s4-intentional",
+      "effort": "M",
+      "conformance_links": [],
+      "notes": "Recorded 2026-12-07 by the v0.9.0-pre.9 gap audit (docs/turso-remaining-gap-plan.md). Turso lets a writer insert a key whose deleter is still Preparing with an end timestamp below the writer's snapshot by registering a commit dependency on it. The managed MVCC store has no commit dependencies, so it keeps the write-write conflict: a possible false abort, never a lost update.",
       "status": "closed"
     }
   ]

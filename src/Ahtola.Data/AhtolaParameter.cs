@@ -93,10 +93,23 @@ public class AhtolaParameter : DbParameter
     public override object? Value { get; set; }
     public override bool SourceColumnNullMapping { get; set; }
 
-    public AhtolaValue ToValue()
+    /// <summary>
+    /// Converts the parameter to a value. A <see cref="Guid"/> becomes 36-character TEXT unless
+    /// <see cref="DbType"/> is <see cref="System.Data.DbType.Binary"/>, which makes it a 16-byte BLOB.
+    /// </summary>
+    public AhtolaValue ToValue() => ToValue(binaryGuid: false);
+
+    // An untyped Guid binds as TEXT unless the connection sets Binary GUID=True; DbType.Guid
+    // keeps it TEXT and DbType.Binary makes it a BLOB either way (Turso TursoParameter.ToValue).
+    private bool BindsGuidAsBlob(bool binaryGuid)
+        => (binaryGuid && DbType != DbType.Guid) || DbType == DbType.Binary;
+
+    internal AhtolaValue ToValue(bool binaryGuid)
     {
         if (Value is null)
             return new AhtolaValue { ValueType = AhtolaValueType.Null };
+        if (Value is Guid guid && BindsGuidAsBlob(binaryGuid))
+            return new AhtolaValue { ValueType = AhtolaValueType.Blob, BlobValue = guid.ToByteArray() };
 
         var valueType = Value.GetType();
         if (!TryGetParameterValueKind(valueType, out var parameterValueKind))
@@ -107,10 +120,12 @@ public class AhtolaParameter : DbParameter
         return GetAhtolaValue(Value, parameterValueKind);
     }
 
-    internal SqlValue ToSqlValue()
+    internal SqlValue ToSqlValue(bool binaryGuid = false)
     {
         if (Value is null)
             return SqlValue.Null;
+        if (Value is Guid guid && BindsGuidAsBlob(binaryGuid))
+            return SqlValue.Blob(guid.ToByteArray());
 
         var valueType = Value.GetType();
         if (!TryGetParameterValueKind(valueType, out var parameterValueKind))

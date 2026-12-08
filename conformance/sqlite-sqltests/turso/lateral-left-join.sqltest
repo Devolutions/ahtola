@@ -1,0 +1,38 @@
+@database :memory:
+
+# LEFT JOIN LATERAL: rows of the left side without a match get NULLs.
+# The statements run only through the SQLite frontend.
+# Tests with the same SQL for both frontends are in
+# testing/shared-sqltests/lateral-left-join.sqltest.
+
+setup data {
+    CREATE TABLE t1(a INT, b TEXT);
+    CREATE TABLE t2(a INT, c INT, d TEXT);
+    CREATE TABLE t3(c INT, e TEXT);
+    INSERT INTO t1 VALUES (1, 'p'), (2, 'q'), (3, 'r'), (4, 's');
+    INSERT INTO t2 VALUES (1, 10, 'x'), (2, 20, 'y'), (2, 30, 'z'), (3, 40, 'w'), (5, 50, 'v');
+    INSERT INTO t3 VALUES (10, 'k'), (20, 'l'), (30, 'm'), (30, 'n'), (60, 'o');
+}
+
+@setup data
+test aggregate-with-having-that-removes-the-row {
+    SELECT t1.a, s.n FROM t1 LEFT JOIN LATERAL (SELECT count(*) AS n FROM t2 WHERE t2.a = t1.a HAVING count(*) > 1) AS s ON true ORDER BY 1;
+}
+expect {
+    1|
+    2|2
+    3|
+    4|
+}
+
+@setup data
+test null-side-in-a-select-expression {
+    SELECT t1.a, s.c + 1, s.c IS NULL FROM t1 LEFT JOIN LATERAL (SELECT c FROM t2 WHERE t2.a = t1.a) AS s ON true ORDER BY 1, 2;
+}
+expect {
+    1|11|0
+    2|21|0
+    2|31|0
+    3|41|0
+    4||1
+}
